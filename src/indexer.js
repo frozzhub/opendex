@@ -2,9 +2,11 @@
 // Writes are one candle row per coin per closed minute (spike: ~420 coins trade per minute), never one per trade.
 import { DurableObject } from "cloudflare:workers";
 import { PUMP, PUMPSWAP, WSOL, parseNotification } from "./decode.js";
-import { Minutes, priceSol, windows, rollup } from "./agg.js";
-import { rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, uriImage } from "./chain.js";
+import { Minutes, priceSol, windows, rollup, hourlyCloses } from "./agg.js";
+import { WalletStats, Makers } from "./wallets.js";
+import { rpc, rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, uriImage } from "./chain.js";
 import { verifyProfile } from "./profile.js";
+import { bondingCurve, canonicalPool } from "./pda.js";
 import { listed, trendScore, compareRank } from "./rules.js";
 
 const DAY = 86400;
@@ -14,6 +16,10 @@ const MAX_LIVE = 40000; // coins kept in memory; oldest by last trade go first
 const PENDING_CAP = 5000; // notifications waiting on an unknown PumpSwap pool
 const META_EVERY = 60; // seconds between DAS batches (credits: one call a minute)
 const KEEP_CANDLES = 3 * DAY; // shortcut: 1m candles kept 3 days, no longer history; add an hourly table when charts need more
+const CURVE_TOK = 793_100_000e6; // pump.fun real token reserves of a fresh curve (raw units)
+const HOLDERS_TTL = 60_000;
+const HOLDERS_BUDGET = 12; // fresh holder fetches per minute for the whole DO (each is 2-3 RPC calls)
+const TRADERS_TTL = 5000;
 const WINDOWS = { m5: 300, h1: 3600, h6: 21600, h24: DAY };
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -39,6 +45,12 @@ export class Indexer extends DurableObject {
     this.lastSlide = 0;
     this.unflushed = [];
     this.listCache = new Map();
+    this.wallets = new WalletStats(this.h.startedAt); // top traders and dev activity
+    this.makers = new Makers(this.h.startedAt); // makers / buyers / sellers counts
+    this.holderCache = new Map(); // mint -> { at, p }
+    this.holderFetches = []; // start times (ms) of fresh holder fetches in the last minute
+    this.sums = null; // { at, rows } all coin summaries, shared by every tab
+    this.tradersCache = new Map(); // mint -> { at, r }
     ctx.blockConcurrencyWhile(async () => {
       this.migrate();
       this.solUsd = Number(this.kv("solUsd") || 0);
@@ -54,15 +66,19 @@ export class Indexer extends DurableObject {
       CREATE TABLE IF NOT EXISTS coins (mint TEXT PRIMARY KEY, name TEXT, symbol TEXT, uri TEXT, image TEXT, decimals INTEGER DEFAULT 6, supply REAL,
         creator TEXT, orig_creator TEXT, update_auth TEXT, mint_auth TEXT, freeze_auth TEXT, mutable INTEGER, curve TEXT, pool TEXT,
         source TEXT, complete INTEGER DEFAULT 0, created_at INTEGER, first_seen INTEGER, meta_tries INTEGER DEFAULT 0, meta_at INTEGER,
-        price_sol REAL, liq_sol REAL, last_t INTEGER); -- price_sol is SOL per RAW unit; decimals are applied on read
+        price_sol REAL, liq_sol REAL, last_t INTEGER, completed_at INTEGER); -- price_sol is SOL per RAW unit; decimals are applied on read
       CREATE INDEX IF NOT EXISTS coins_symbol ON coins(symbol COLLATE NOCASE);
       CREATE INDEX IF NOT EXISTS coins_name ON coins(name COLLATE NOCASE);
-      CREATE TABLE IF NOT EXISTS candles (mint TEXT, t INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL, buys INTEGER, sells INTEGER, PRIMARY KEY (mint, t)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS candles (mint TEXT, t INTEGER, o REAL, h REAL, l REAL, c REAL, v REAL, buys INTEGER, sells INTEGER, bv REAL, PRIMARY KEY (mint, t)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS candles_t ON candles(t);
       CREATE TABLE IF NOT EXISTS pools (pool TEXT PRIMARY KEY, base TEXT, quote TEXT, coin_creator TEXT);
       CREATE TABLE IF NOT EXISTS profiles (mint TEXT PRIMARY KEY, json TEXT NOT NULL, banner BLOB, issued INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
     `);
+    // v1.1 columns on tables made by v1. Old candle rows keep bv NULL (buy/sell split unknown).
+    for (const [table, col, type] of [["candles", "bv", "REAL"], ["coins", "completed_at", "INTEGER"], ["coins", "r_tok", "REAL"], ["coins", "init_rtok", "REAL"]]) {
+      if (!this.sql.exec(`PRAGMA table_info(${table})`).toArray().some((x) => x.name === col)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    }
   }
   kv(k, v) {
     if (v === undefined) return this.sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray()[0]?.v;
@@ -115,17 +131,17 @@ export class Indexer extends DurableObject {
       this.ensureCoin(p.baseMint === WSOL ? p.quoteMint : p.baseMint, "pumpswap"); // a new pool never becomes the coin's pool by itself (see isMain)
     }
     for (const c of out.creates) {
-      this.sql.exec(`INSERT INTO coins (mint, name, symbol, uri, curve, creator, orig_creator, source, created_at, first_seen, decimals, supply)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pump', ?, ?, 6, 1e15)
+      this.sql.exec(`INSERT INTO coins (mint, name, symbol, uri, curve, creator, orig_creator, source, created_at, first_seen, decimals, supply, init_rtok)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pump', ?, ?, 6, 1e15, ?)
         ON CONFLICT(mint) DO UPDATE SET name = excluded.name, symbol = excluded.symbol, uri = excluded.uri, curve = excluded.curve,
-          orig_creator = excluded.orig_creator, created_at = excluded.created_at`,
-        c.mint, c.name, c.symbol, c.uri, c.curve, c.creator, c.creator, c.t, now());
+          orig_creator = excluded.orig_creator, created_at = excluded.created_at, init_rtok = excluded.init_rtok`,
+        c.mint, c.name, c.symbol, c.uri, c.curve, c.creator, c.creator, c.t, now(), c.rt || null);
       this.coins.delete(c.mint);
       this.ensureCoin(c.mint, "pump");
       this.imageQueue.push([c.mint, c.uri]);
       this.metaQueue.add(c.mint);
     }
-    for (const c of out.completes) { this.sql.exec("UPDATE coins SET complete = 1 WHERE mint = ?", c.mint); this.coins.delete(c.mint); }
+    for (const c of out.completes) { this.sql.exec("UPDATE coins SET complete = 1, completed_at = coalesce(completed_at, ?) WHERE mint = ?", c.t || now(), c.mint); this.coins.delete(c.mint); }
     for (const t of out.trades) this.addTrade(t);
     for (const pool of out.unknownPools) {
       if (this.pendingCount >= PENDING_CAP) break;
@@ -147,6 +163,9 @@ export class Indexer extends DurableObject {
     l.price = priceSol(t, 0);
     l.first ??= l.price;
     l.liqSol = t.liqSol / 1e9;
+    if (t.source === "pump" && t.rTok != null) l.rTok = t.rTok;
+    this.wallets.add(t.mint, t.user, t.side, t.sol / 1e9, t.tokens, t.t);
+    this.makers.add(t.mint, t.user, t.side, t.t);
     l.lastT = t.t;
     l.ring.push({ sig: t.sig, t: t.t, side: t.side, sol: t.sol / 1e9, tokensRaw: t.tokens, priceRaw: l.price, user: t.user });
     if (l.ring.length > RING) l.ring.shift();
@@ -159,11 +178,20 @@ export class Indexer extends DurableObject {
     }
   }
 
-  /** Which venue sets a coin's price: the pump.fun curve until it completes, then the PumpSwap pool holding the most SOL.
-   *  A new pool takes over only with 1.5x the main pool's SOL, so a dust pool can't move the price, liquidity or buy link. */
+  /** Which venue sets a coin's price: the pump.fun curve until it completes, then the pool pump.fun migrated it into
+   *  (derived from the mint, so a fake pool made first can't take over). Other coins: the PumpSwap pool holding the most SOL,
+   *  where a new pool takes over only with 1.5x the main pool's SOL. */
   isMain(coin, l, t) {
     if (t.source === "pump") return true; // only pump.fun can emit these (decode.js checks the invoke stack)
     if (coin.source === "pump" && !coin.complete) return false; // still on its curve: every pool is a side pool
+    if (coin.source === "pump" || coin.mint.endsWith("pump")) {
+      coin.canon ??= canonicalPool(coin.mint);
+      if (t.pool === coin.canon) {
+        if (coin.pool !== t.pool) { coin.pool = t.pool; this.sql.exec("UPDATE coins SET pool = ? WHERE mint = ?", t.pool, coin.mint); }
+        return true;
+      }
+      if (coin.source === "pump" || coin.pool === coin.canon) return false; // migrated from the curve: only the canonical pool counts
+    }
     l.pools.set(t.pool, t.liqSol);
     if (t.pool !== coin.pool) {
       const mainLiq = coin.pool ? l.pools.get(coin.pool) ?? (coin.liq_sol ?? 0) * 1e9 : 0;
@@ -202,7 +230,7 @@ export class Indexer extends DurableObject {
     await this.step(t, "images", () => this.fetchImages());
     if (t - this.lastMeta >= META_EVERY) { this.lastMeta = t; await this.step(t, "meta", () => this.fetchMeta()); await this.step(t, "solUsd", () => this.refreshSolUsd()); }
     await this.step(t, "recompute", () => this.recomputeSome(t, 1500));
-    if (t - this.lastSlide >= 120) { this.lastSlide = t; for (const m of this.live.keys()) this.recompute.add(m); } // windows slide with no new trades
+    if (t - this.lastSlide >= 120) { this.lastSlide = t; for (const m of this.live.keys()) this.recompute.add(m); this.wallets.prune(t); this.makers.prune(t); this.tradersCache.clear(); } // windows slide with no new trades
     if (t - this.lastSweep >= 600) { this.lastSweep = t; await this.step(t, "sweep", () => this.sweep(t)); }
     this.h.minuteEvents.push([t, this.h.events, this.h.trades || 0]);
     while (this.h.minuteEvents.length && this.h.minuteEvents[0][0] < t - 60) this.h.minuteEvents.shift();
@@ -222,14 +250,15 @@ export class Indexer extends DurableObject {
     }
     for (const c of closed) this.recompute.add(c.mint);
     this.listCache.clear();
+    this.sums = null;
   }
   writeCandles(closed) {
     this.ctx.storage.transactionSync(() => {
       for (const c of closed) {
-        this.sql.exec("INSERT INTO candles (mint, t, o, h, l, c, v, buys, sells) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(mint, t) DO UPDATE SET h = max(h, excluded.h), l = min(l, excluded.l), c = excluded.c, v = v + excluded.v, buys = buys + excluded.buys, sells = sells + excluded.sells",
-          c.mint, c.t, c.o, c.h, c.l, c.c, c.v, c.buys, c.sells);
+        this.sql.exec("INSERT INTO candles (mint, t, o, h, l, c, v, buys, sells, bv) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(mint, t) DO UPDATE SET h = max(h, excluded.h), l = min(l, excluded.l), c = excluded.c, v = v + excluded.v, buys = buys + excluded.buys, sells = sells + excluded.sells, bv = CASE WHEN bv IS NULL THEN NULL ELSE bv + excluded.bv END",
+          c.mint, c.t, c.o, c.h, c.l, c.c, c.v, c.buys, c.sells, c.bv ?? 0);
         const l = this.live.get(c.mint);
-        if (l) this.sql.exec("UPDATE coins SET price_sol = ?, liq_sol = ?, last_t = ? WHERE mint = ?", l.price, l.liqSol, l.lastT, c.mint);
+        if (l) this.sql.exec("UPDATE coins SET price_sol = ?, liq_sol = ?, last_t = ?, r_tok = coalesce(?, r_tok) WHERE mint = ?", l.price, l.liqSol, l.lastT, l.rTok ?? null, c.mint);
       }
     });
   }
@@ -240,15 +269,15 @@ export class Indexer extends DurableObject {
     for (const mint of this.recompute) {
       if (n++ >= max) break;
       this.recompute.delete(mint);
-      const before = this.sql.exec("SELECT t, o, h, l, c, v, buys, sells FROM candles WHERE mint = ? AND t < ? ORDER BY t DESC LIMIT 1", mint, t - DAY).toArray();
-      const rows = this.sql.exec("SELECT t, o, h, l, c, v, buys, sells FROM candles WHERE mint = ? AND t >= ? ORDER BY t", mint, t - DAY).toArray();
+      const before = this.sql.exec("SELECT t, o, h, l, c, v, bv, buys, sells FROM candles WHERE mint = ? AND t < ? ORDER BY t DESC LIMIT 1", mint, t - DAY).toArray();
+      const rows = this.sql.exec("SELECT t, o, h, l, c, v, bv, buys, sells FROM candles WHERE mint = ? AND t >= ? ORDER BY t", mint, t - DAY).toArray();
       const candles = [...before, ...rows];
       if (!candles.length) continue;
       let l = this.live.get(mint);
       if (!l) {
-        const c = this.sql.exec("SELECT price_sol, liq_sol, last_t FROM coins WHERE mint = ?", mint).toArray()[0] || {};
+        const c = this.sql.exec("SELECT price_sol, liq_sol, last_t, r_tok FROM coins WHERE mint = ?", mint).toArray()[0] || {};
         const last = candles[candles.length - 1];
-        l = { ring: [], price: c.price_sol ?? last.c, liqSol: c.liq_sol ?? 0, lastT: c.last_t ?? last.t, first: candles[0].o };
+        l = { ring: [], price: c.price_sol ?? last.c, liqSol: c.liq_sol ?? 0, lastT: c.last_t ?? last.t, first: candles[0].o, rTok: c.r_tok ?? undefined };
         this.live.set(mint, l);
       }
       const w = windows(candles, t, null);
@@ -256,6 +285,7 @@ export class Indexer extends DurableObject {
       const ref = {};
       for (const k of Object.keys(WINDOWS)) ref[k] = w.change[k] == null || w.priceSol == null ? null : w.priceSol / (1 + w.change[k] / 100);
       l.win = { ...w, ref, at: t, firstT: candles[0].t };
+      l.spark = hourlyCloses(candles, t);
     }
   }
 
@@ -332,7 +362,8 @@ export class Indexer extends DurableObject {
     const usd = this.solUsd;
     const open = this.minutes.open(mint);
     const w = l.win;
-    const change = {}, vol = {}, volSol = {}, txns = {};
+    const change = {}, vol = {}, volSol = {}, txns = {}, buyVol = {}, sellVol = {}, makers = {};
+    const counts = this.makers.counts(mint, t);
     for (const [k, secs] of Object.entries(WINDOWS)) {
       const inWin = !!w; // windows slide every 2 minutes (alarm), so they are at most that stale
       // A change needs a real starting price: a candle from before the window, or the coin's launch inside it.
@@ -342,14 +373,20 @@ export class Indexer extends DurableObject {
       change[k] = ref ? (l.price / ref - 1) * 100 : null;
       volSol[k] = (inWin ? w.volSol[k] : 0) + (open?.v || 0);
       vol[k] = volSol[k] * usd;
+      buyVol[k] = ((inWin ? w.buyVolSol[k] : 0) + (open?.bv || 0)) * usd;
+      sellVol[k] = ((inWin ? w.sellVolSol[k] : 0) + (open ? open.v - open.bv : 0)) * usd;
+      makers[k] = counts[k].makers;
       txns[k] = { buys: (inWin ? w.txns[k].buys : 0) + (open?.buys || 0), sells: (inWin ? w.txns[k].sells : 0) + (open?.sells || 0) };
     }
     const rs = { vol1h: Math.round(volSol.h1 * 1e9), buys1h: txns.h1.buys, sells1h: txns.h1.sells, liq: Math.round((l.liqSol || 0) * 1e9) };
     const k = 10 ** (c.decimals ?? 6);
+    const curvePct = c.complete ? 100 : c.source === "pump" && l.rTok != null ? Math.min(100, Math.max(0, 100 * (1 - l.rTok / (c.init_rtok || CURVE_TOK)))) : null;
     return {
       mint, name: c.name || null, symbol: c.symbol || null, image: c.image || null, source: c.source, complete: !!c.complete,
       createdAt: c.created_at || null, firstSeen: c.first_seen, priceSol: l.price * k, priceUsd: l.price * k * usd, mcapUsd: c.supply ? l.price * c.supply * usd : l.price * k * 1e9 * usd, liqUsd: (l.liqSol || 0) * 2 * usd,
-      change, vol, txns, score: trendScore(rs), listed: listed(rs), profile: this.hasProfile(mint), _rules: rs,
+      change, vol, txns, score: trendScore(rs), listed: listed(rs), profile: this.hasProfile(mint),
+      makers, curvePct, spark: l.spark ? [...l.spark, l.price].map((p) => p * k * usd) : [], completedAt: c.complete ? c.completed_at || null : undefined,
+      _rules: rs, _lastT: l.lastT || 0, _buyVol: buyVol, _sellVol: sellVol, _counts: counts,
     };
   }
 
@@ -362,20 +399,46 @@ export class Indexer extends DurableObject {
     return this.profileSet.has(mint);
   }
 
-  list({ tab = "trending", window = "h24", limit = 50, offset = 0 }) {
-    const key = `${tab}:${window}`;
+  /** Tab order is cached 3 s per tab and window; filters run per request on the cached order. mints = exactly those coins, in order. */
+  list({ tab = "trending", window = "h24", limit = 50, offset = 0, filters = {}, mints = null }) {
+    const t = now();
+    const meta = { solUsd: this.solUsd, updatedAt: t };
+    if (mints) {
+      const coins = mints.map((m) => this.summary(m, t)).filter(Boolean).map(strip);
+      return { coins, total: coins.length, ...meta };
+    }
+    // Only volume and gainers order by the window; the other tabs share one entry for every window.
+    const key = tab === "volume" || tab === "gainers" ? `${tab}:${window}` : tab;
     let all = this.listCache.get(key);
     if (!all || all.at < Date.now() - 3000) {
-      const t = now();
-      let rows = [...this.live.keys()].map((m) => this.summary(m, t)).filter(Boolean);
+      if (!this.sums || this.sums.at < Date.now() - 3000) this.sums = { at: Date.now(), rows: [...this.live.keys()].map((m) => this.summary(m, t)).filter(Boolean) }; // built once; tabs hold references
+      let rows = this.sums.rows;
       if (tab === "trending") rows = rows.filter((r) => r.listed).sort((a, b) => compareRank({ mint: a.mint, stats: a._rules }, { mint: b.mint, stats: b._rules }));
       else if (tab === "new") rows = rows.filter((r) => r.createdAt).sort((a, b) => b.createdAt - a.createdAt || (a.mint < b.mint ? -1 : 1));
-      else if (tab === "volume") rows.sort((a, b) => b.vol[window] - a.vol[window]);
+      else if (tab === "volume") rows = [...rows].sort((a, b) => b.vol[window] - a.vol[window]);
       else if (tab === "gainers") rows = rows.filter((r) => r.listed && r.change[window] != null).sort((a, b) => b.change[window] - a.change[window]);
+      else if (tab === "graduating") rows = rows.filter((r) => !r.complete && r.source === "pump" && r.curvePct != null && t - r._lastT <= 3600).sort((a, b) => b.curvePct - a.curvePct || (a.mint < b.mint ? -1 : 1));
+      else if (tab === "graduated") rows = rows.filter((r) => r.complete).sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0) || (a.mint < b.mint ? -1 : 1));
       all = { at: Date.now(), rows };
       this.listCache.set(key, all);
     }
-    return { coins: all.rows.slice(offset, offset + limit).map(strip), total: all.rows.length, solUsd: this.solUsd, updatedAt: now() };
+    const f = filters;
+    const has = (x) => x != null;
+    const rows = all.rows.filter((r) => {
+      if ((has(f.minLiq) && !(r.liqUsd >= f.minLiq)) || (has(f.maxLiq) && !(r.liqUsd <= f.maxLiq))) return false;
+      if ((has(f.minMcap) && !(r.mcapUsd >= f.minMcap)) || (has(f.maxMcap) && !(r.mcapUsd <= f.maxMcap))) return false;
+      if (has(f.minVol) && !(r.vol[window] >= f.minVol)) return false;
+      if (has(f.minTxns) && !(r.txns[window].buys + r.txns[window].sells >= f.minTxns)) return false;
+      if (has(f.minAge) || has(f.maxAge)) {
+        if (!r.createdAt) return false;
+        const h = (t - r.createdAt) / 3600;
+        if ((has(f.minAge) && !(h >= f.minAge)) || (has(f.maxAge) && !(h <= f.maxAge))) return false;
+      }
+      if (f.profile && !r.profile) return false;
+      if (f.venue) { const onCurve = r.source === "pump" && !r.complete; if ((f.venue === "curve") !== onCurve) return false; }
+      return true;
+    });
+    return { coins: rows.slice(offset, offset + limit).map(strip), total: rows.length, ...meta };
   }
 
   search(q) {
@@ -401,9 +464,14 @@ export class Indexer extends DurableObject {
     if (c.mutable && c.update_auth && c.source !== "pump") flags.push({ id: "mutableMetadata", level: "info", text: "Name and image can still be changed by the update authority." });
     if (!p) flags.push({ id: "noProfile", level: "info", text: "No signed profile yet." });
     if (c.created_at > now() - 3600) flags.push({ id: "new", level: "info", text: "Created less than an hour ago." });
+    const stats = s ? Object.fromEntries(Object.keys(WINDOWS).map((k) => [k, { buys: s.txns[k].buys, sells: s.txns[k].sells, buyVolUsd: s._buyVol[k], sellVolUsd: s._sellVol[k], ...s._counts[k] }])) : null;
+    const entries = this.wallets.entries(mint);
+    let boughtTok = 0, soldTok = 0, devSells = 0;
+    for (const w of new Set([c.creator, c.orig_creator])) { const e = w && entries?.get(w); if (e) { boughtTok += e.bTok; soldTok += e.sTok; devSells += e.sells; } }
+    if (devSells) flags.push({ id: "devSold", level: "warn", text: boughtTok > 0 ? `The creator has sold ${Math.min(100, Math.round((soldTok / boughtTok) * 100))}% of what they bought in the time we've watched.` : "The creator has sold in the time we've watched." });
     const base = s ? strip(s) : { mint, name: c.name, symbol: c.symbol, image: c.image, source: c.source, complete: !!c.complete, createdAt: c.created_at || null, firstSeen: c.first_seen };
     return {
-      coin: { ...base, decimals: c.decimals ?? 6, supply: c.supply ?? null, creator: c.creator || null, origCreator: c.orig_creator || null, updateAuthority: c.update_auth || null,
+      coin: { ...base, stats, decimals: c.decimals ?? 6, supply: c.supply ?? null, creator: c.creator || null, origCreator: c.orig_creator || null, updateAuthority: c.update_auth || null,
         mintAuthority: c.mint_auth || null, freezeAuthority: c.freeze_auth || null, pool: c.pool || null, curve: c.curve || null, reservesSol: l?.liqSol ?? null },
       profile: p, flags,
     };
@@ -420,10 +488,70 @@ export class Indexer extends DurableObject {
     return { candles: rows.map((c) => ({ t: c.t, o: c.o * u, h: c.h * u, l: c.l * u, c: c.c * u, v: c.v * this.solUsd, buys: c.buys, sells: c.sells })) };
   }
 
-  trades(mint) {
+  trades(mint, maker = null) {
     const l = this.live.get(mint);
-    const k = 10 ** (this.ensureCoinRead(mint)?.decimals ?? 6), u = this.solUsd;
-    return { trades: (l?.ring || []).slice().reverse().map((x) => ({ sig: x.sig, t: x.t, side: x.side, sol: x.sol, tokens: x.tokensRaw / k, priceUsd: x.priceRaw * k * u, user: x.user })) };
+    const c = this.ensureCoinRead(mint);
+    const k = 10 ** (c?.decimals ?? 6), u = this.solUsd;
+    const ring = (l?.ring || []).filter((x) => !maker || x.user === maker);
+    return { trades: ring.reverse().map((x) => ({ sig: x.sig, t: x.t, side: x.side, sol: x.sol, tokens: x.tokensRaw / k, priceUsd: x.priceRaw * k * u, user: x.user, dev: isDev(c, x.user) })) };
+  }
+
+  /** Top 50 wallets by traded USD over the span the wallet stats cover. Null for a coin we have never seen. */
+  traders(mint) {
+    const c = this.ensureCoinRead(mint);
+    if (!c) return null;
+    const hit = this.tradersCache.get(mint);
+    if (hit && hit.at > Date.now() - TRADERS_TTL) return hit.r;
+    const k = 10 ** (c.decimals ?? 6), u = this.solUsd;
+    const rows = [...(this.wallets.entries(mint) || [])].map(([wallet, e]) => ({
+      wallet, buys: e.buys, sells: e.sells, boughtSol: e.bSol, soldSol: e.sSol, boughtUsd: e.bSol * u, soldUsd: e.sSol * u,
+      tokensBought: e.bTok / k, tokensSold: e.sTok / k, netUsd: (e.sSol - e.bSol) * u, firstT: e.first, lastT: Math.max(e.lastBuy, e.lastSell), dev: isDev(c, wallet),
+    }));
+    rows.sort((a, b) => b.boughtUsd + b.soldUsd - (a.boughtUsd + a.soldUsd));
+    const top = rows.slice(0, 50);
+    // since = where the returned totals start: the complete span, or earlier if a wallet's totals reach back further.
+    const r = { traders: top, since: Math.min(this.wallets.since(now()), ...top.map((x) => x.firstT)) };
+    this.tradersCache.set(mint, { at: Date.now(), r });
+    if (this.tradersCache.size > 200) this.tradersCache.delete(this.tradersCache.keys().next().value);
+    return r;
+  }
+
+  /** Top 20 token accounts with owners, cached 60 s per coin (the promise is cached, so a refresh storm is one RPC round). */
+  async holders(mint) {
+    const c = this.ensureCoinRead(mint);
+    if (!c) return { status: 404, error: "We haven't seen this coin trade yet." };
+    let h = this.holderCache.get(mint);
+    if (!h || h.at < Date.now() - HOLDERS_TTL) {
+      const t0 = Date.now();
+      this.holderFetches = this.holderFetches.filter((x) => x > t0 - 60_000);
+      if (this.holderFetches.length >= HOLDERS_BUDGET) { // over budget: a stale answer if we have one
+        if (h) { try { return await h.p; } catch {} }
+        return { status: 503, error: "Holder data is busy, try again in a minute." };
+      }
+      this.holderFetches.push(t0);
+      h = { at: Date.now(), p: this.fetchHolders(c) };
+      this.holderCache.set(mint, h);
+      h.p.catch(() => { if (this.holderCache.get(mint) === h) this.holderCache.delete(mint); });
+      if (this.holderCache.size > 200) this.holderCache.delete(this.holderCache.keys().next().value);
+    }
+    try { return await h.p; } catch (e) {
+      console.error("holders", String(e.message).replace(/api-key=[^&\s]+/g, "api-key=***"));
+      return { status: 502, error: "We couldn't read the holders from the network just now. Try again in a minute." };
+    }
+  }
+  async fetchHolders(c) {
+    const [big, sup] = await Promise.all([rpc(this.env, "getTokenLargestAccounts", [c.mint]), rpc(this.env, "getTokenSupply", [c.mint])]);
+    const accts = (big?.value || []).slice(0, 20);
+    const accounts = accts.length ? (await rpc(this.env, "getMultipleAccounts", [accts.map((a) => a.address), { encoding: "jsonParsed" }]))?.value || [] : [];
+    const dec = sup?.value?.decimals ?? c.decimals ?? 6, supply = Number(sup?.value?.amount) || 0;
+    const curve = c.curve || (c.source === "pump" ? await bondingCurve(c.mint) : null); // coins first seen trading have no CreateEvent
+    const holders = accts.map((a, i) => {
+      const owner = accounts[i]?.data?.parsed?.info?.owner ?? null;
+      const amount = Number(a.amount) / 10 ** dec;
+      return { owner, account: a.address, amount, pct: supply ? (Number(a.amount) / supply) * 100 : 0, label: owner && owner === curve ? "curve" : owner && owner === c.pool ? "pool" : null };
+    });
+    const top10Pct = holders.filter((x) => !x.label).slice(0, 10).reduce((n, x) => n + x.pct, 0);
+    return { holders, top10Pct, supply: supply / 10 ** dec, at: now() };
   }
 
   health() {
@@ -434,7 +562,7 @@ export class Indexer extends DurableObject {
       eventsPerMin: m.length > 1 ? Math.round(((m[m.length - 1][1] - m[0][1]) * 60) / Math.max(1, m[m.length - 1][0] - m[0][0])) : 0,
       tradesPerMin: m.length > 1 ? Math.round(((m[m.length - 1][2] - m[0][2]) * 60) / Math.max(1, m[m.length - 1][0] - m[0][0])) : 0,
       coinsTracked: this.live.size, startedAt: this.h.startedAt, openMinutes: this.minutes.size(), pendingPools: this.pending.size,
-      metaQueue: this.metaQueue.size, solUsd: this.solUsd, dropped: this.h.dropped, error: this.h.error || null,
+      metaQueue: this.metaQueue.size, makersWindow: this.makers.window(t), makerEntries: this.makers.size, tradersWindow: this.wallets.window(t), walletEntries: this.wallets.size, solUsd: this.solUsd, dropped: this.h.dropped, error: this.h.error || null,
     };
   }
 
@@ -489,6 +617,6 @@ export class Indexer extends DurableObject {
 }
 
 function strip(s) {
-  const { _rules, ...rest } = s;
-  return rest;
+  return Object.fromEntries(Object.entries(s).filter(([k, v]) => k[0] !== "_" && v !== undefined));
 }
+const isDev = (c, wallet) => !!c && !!wallet && (wallet === c.creator || wallet === c.orig_creator);

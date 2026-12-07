@@ -23,12 +23,12 @@ export class Minutes {
     let byT = this.m.get(trade.mint);
     if (!byT) this.m.set(trade.mint, (byT = new Map()));
     let b = byT.get(t);
-    if (!b) byT.set(t, (b = { mint: trade.mint, t, o: p, h: p, l: p, c: p, v: 0, buys: 0, sells: 0 }));
+    if (!b) byT.set(t, (b = { mint: trade.mint, t, o: p, h: p, l: p, c: p, v: 0, bv: 0, buys: 0, sells: 0 }));
     b.h = Math.max(b.h, p);
     b.l = Math.min(b.l, p);
     b.c = p;
     b.v += volSol(trade);
-    if (trade.side === "buy") b.buys++; else b.sells++;
+    if (trade.side === "buy") { b.buys++; b.bv += volSol(trade); } else b.sells++;
     return b;
   }
 
@@ -68,16 +68,18 @@ export class Minutes {
 export function windows(candles, now, live = null) {
   const all = live ? [...candles, live] : candles;
   const price = all.length ? all[all.length - 1].c : null;
-  const out = { priceSol: price, change: {}, volSol: {}, txns: {} };
+  const out = { priceSol: price, change: {}, volSol: {}, buyVolSol: {}, sellVolSol: {}, txns: {} };
   for (const [k, w] of Object.entries(WINDOWS)) {
     const from = now - w;
-    let v = 0, buys = 0, sells = 0, ref = null;
+    let v = 0, bv = 0, vk = 0, buys = 0, sells = 0, ref = null;
     for (const c of all) {
-      if (c.t >= from) { v += c.v; buys += c.buys; sells += c.sells; } else ref = c.c;
+      if (c.t >= from) { v += c.v; buys += c.buys; sells += c.sells; if (c.bv != null) { bv += c.bv; vk += c.v; } } else ref = c.c;
     }
     if (ref === null && all.length) ref = all[0].o; // coin younger than the window
     out.change[k] = price === null || !(ref > 0) ? null : (price / ref - 1) * 100;
     out.volSol[k] = v;
+    out.buyVolSol[k] = bv; // rows stored before the bv column existed (bv null) are left out of both sides of the split
+    out.sellVolSol[k] = vk - bv;
     out.txns[k] = { buys, sells };
   }
   return out;
@@ -108,3 +110,16 @@ export const statsForRules = (win, liqSol) => ({
   sells1h: win.txns.h1.sells,
   liq: liqSol,
 });
+
+/** Closes (SOL, as stored) at t-23h ... t-1h, carried forward through quiet hours; leading hours before the first candle are skipped.
+ *  The caller appends the live price as the 24th point. candles ascending. */
+export function hourlyCloses(candles, t) {
+  const out = [];
+  let i = 0, last = null;
+  for (let k = 23; k >= 1; k--) {
+    const x = t - k * 3600;
+    while (i < candles.length && candles[i].t < x) last = candles[i++].c;
+    if (last !== null) out.push(last);
+  }
+  return out;
+}

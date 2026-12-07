@@ -1,9 +1,10 @@
 // Free listing: paste a mint, connect the creator's wallet, write the profile, sign the canonical message, publish.
 // The message and hashes match docs/API.md and src/profile.js exactly; the server checks everything again.
-import { api, $, el, initHeader, avatar, usd, age, short, isMint, symbolOf, serverNow, toast, icon, profileBlock, ROLE,
+import { api, $, el, avatar, usd, age, short, isMint, symbolOf, nameOf, serverNow, icon, profileBlock, ROLE,
   FIELD_KEYS, fieldsHash, profileMessage, sha256Hex, b64encode, ed25519Verify } from "./common.js";
+import { initShell } from "./shell.js";
 
-initHeader();
+initShell("list");
 
 const SHARED = "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"; // pump.fun's shared update authority: never a signer (src/rules.js)
 const BANNER_MAX = 1024 * 1024; // src/profile.js
@@ -264,9 +265,9 @@ function refresh() {
   if (c) {
     const sym = symbolOf(c), role = can() ? roleOf(state.wallet) : "creator";
     pv.replaceChildren(...[
-      el("div", { class: "c-head" }, avatar(c), el("div", { class: "c-title" }, el("h1", {}, sym, c.name?.trim() && c.name.trim().toLowerCase() !== sym.toLowerCase() ? el("span", { text: c.name.trim() }) : null))),
+      el("div", { class: "pv-head" }, avatar(c), el("b", { text: sym }), nameOf(c) ? el("span", { text: nameOf(c) }) : null),
       state.bannerUrl ? null : el("div", { class: "ghost-b", text: "Banner, 3:1" }),
-      profileBlock(fields(), state.bannerUrl, el("span", { class: "signed", html: `Signed by ${role}${icon("badge", 15)}` }))].filter(Boolean));
+      profileBlock(fields(), state.bannerUrl, el("span", { class: "signed", html: icon("badge", 15) + `Signed by the ${role}` }))].filter(Boolean));
   }
   const valid = validate(false);
   const why = state.busy ? "" : !c ? "Paste a coin address first." : !state.wallet ? "Connect the creator's wallet first." : !can() ? "This wallet can't sign for this coin." : !valid ? "Fix the fields marked above." : "";
@@ -309,7 +310,6 @@ signBtn.addEventListener("click", async () => {
     if (state.banner) body.banner = b64encode(state.banner);
     const saved = await api("/api/profile", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     state.prefilled = c.mint;
-    toast("Profile published");
     done("#s3", true);
     done("#s4", true);
     result.className = "";

@@ -59,3 +59,51 @@ Empty strings clear a field.
 
 ## Flag
 `{ id: "mintAuthority" | "freezeAuthority" | "mutableMetadata" | "noProfile" | "new", level: "warn" | "info", text: "…" }`
+
+## v1.1 additions (2026-12-07)
+
+### Summary gets
+```json
+{ "makers": { "m5": 12, "h1": 140, "h6": 600, "h24": null },
+  "curvePct": 63.2,
+  "spark": [0.0000121, 0.0000125, "...", 0.0000131] }
+```
+- `makers[w]`: distinct wallets that traded the coin in the window. `null` when the indexer has not watched the whole window or the window is beyond what it keeps (see `makersWindow` in health).
+- `curvePct`: pump.fun bonding-curve progress 0-100 from the latest curve trade (`100 * (1 - realTokenReserves / 793_100_000e6)`, clamped). `null` for coins not on a curve; 100 once complete.
+- `spark`: up to 24 USD closes, oldest first, one per hour over the last 24 h, the last one the live price. Fewer points for younger coins. Empty array when unknown.
+
+### `GET /api/coins` gets
+- `tab` also accepts `graduating` (on-curve coins with a trade in the last hour, by `curvePct` desc) and `graduated` (completed coins, newest completion first; `completedAt` is added to the summary for these).
+- Filters, all optional, all numbers, applied after the tab's own filter and order: `minLiq`, `maxLiq`, `minMcap`, `maxMcap` (USD), `minVol`, `minTxns` (over `window`), `minAge`, `maxAge` (hours since `createdAt`; coins with unknown `createdAt` fail an age filter), `profile=1` (signed profile only), `venue=curve|amm`.
+- `mints=a,b,c` (max 50, comma-separated): returns exactly those coins in the given order, skipping unknown ones; `tab` and filters are ignored. Used by watchlists and multicharts.
+
+### `GET /api/coin/:mint` gets `stats`
+```json
+"stats": { "m5": { "buys": 3, "sells": 1, "buyVolUsd": 120, "sellVolUsd": 40, "makers": 3, "buyers": 2, "sellers": 1 }, "h1": {}, "h6": {}, "h24": {} }
+```
+Same nulls rule for makers/buyers/sellers as `makers`.
+
+### `GET /api/traders/:mint`
+`{ traders: [{ wallet, buys, sells, boughtSol, soldSol, boughtUsd, soldUsd, tokensBought, tokensSold, netUsd, firstT, lastT }], since }`. Top 50 wallets by `boughtUsd + soldUsd` over what the indexer keeps (`since` = unix s where the returned totals start: the complete span, or earlier when a wallet's totals reach back further). Cached 5 s per coin. `netUsd = soldUsd - boughtUsd` (realised flow, not PnL).
+
+### `GET /api/holders/:mint`
+`{ holders: [{ owner, account, amount, pct, label }], top10Pct, supply, at }`. The 20 largest token accounts from RPC (`getTokenLargestAccounts`, owners from `getMultipleAccounts`), cached 60 s. `label` is `"curve"` when the owner is the coin's pump.fun curve, `"pool"` when it is the coin's PumpSwap pool, else null. `top10Pct` is the top 10 excluding curve and pool. `curve` is derived from the mint when we never saw its CreateEvent. 404 for unknown coins; 502 when RPC fails. At most 12 fresh holder fetches per minute for the whole service: over that, a stale cached answer is served, or 503 "Holder data is busy, try again in a minute." when there is none. Per IP: 20 requests a minute (best effort per Worker isolate, on top of the shared 120 a minute).
+
+### `GET /api/trades/:mint`
+Unchanged shape. Optional `?maker=<wallet>` returns only that wallet's trades from the same ring.
+
+### Dev activity
+- Trades and traders get `dev: true` when the wallet is the coin's creator (`creator` or `origCreator`).
+- `flags` on `/api/coin` gets `{ id: "devSold", level: "warn", text: "The creator has sold X% of what they bought in the time we've watched." }` (without the percentage when they bought nothing in that time) once the creator's wallet has a sell in the traders data.
+
+### Clarifications (backend, 2026-12-07)
+- `stats` is inside the `coin` object of `/api/coin/:mint` (next to `decimals`, `creator`), not at the top level. `devSold` goes in `flags`.
+- Summary `completedAt` is present on every completed coin that has one (not only on the `graduated` tab); coins that completed before this version have none and sort last.
+- Filter and `mints` params that are not numbers or valid addresses: a non-numeric filter is ignored, numbers are clamped to 0..1e15, an unknown `venue` is ignored. `mints` with more than 50 entries or any invalid address is a 400. `trades?maker=` with an invalid address is a 400.
+- Buy/sell volume only counts minutes stored after this version (older candle rows have no split), so `buyVolUsd + sellVolUsd` can be less than `vol` for a window that reaches back before the deploy.
+- Wallet stats are memory only and capped (about 130k wallet-coin pairs). Under load `makersWindow` in `/api/health` shrinks below 3600, and then `makers`/`buyers`/`sellers` for `h1` and longer are `null`. `h24` is always `null`. `traders.since` is where the returned totals start; a wallet evicted and seen again can show partial totals.
+- Trades and traders carry `dev: true|false`. `/api/traders` and `/api/holders` are 404 for coins we have never seen. `holders.amount` and `supply` are in whole tokens.
+
+### Health fields (2026-12-07)
+`makersWindow` (seconds of complete makers/buyers/sellers history, up to 24 h), `makerEntries`, `tradersWindow` (seconds covered by `/api/traders`, up to 6 h), `walletEntries`. Makers counts hash each wallet to 32 bits per coin, so two wallets can very rarely be counted as one.
+Graduated pump.fun coins are priced only from the PumpSwap pool pump.fun migrated them into (derived from the mint). Curve progress uses the coin's own starting token reserves when we saw its CreateEvent, else pump.fun's standard 793,100,000.

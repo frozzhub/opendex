@@ -32,8 +32,8 @@ export function b58encode(bytes) {
 const SIZE = { u64: 8, i64: 8, u8: 1, u16: 2, bool: 1, pk: 32, i128: 16 };
 // Field specs: "name:type", a leading * keeps the field, the rest are only skipped over. Order is the IDL order.
 const SPECS = {
-  TradeEvent: "*mint:pk *sol:u64 *tokens:u64 *isBuy:bool *user:pk *ts:i64 *vSol:u64 *vTok:u64 *rSol:u64 rTok:u64 feeTo:pk feeBps:u64 fee:u64 *creator:pk cfBps:u64 cf:u64 tv:bool unc:u64 clm:u64 vol:u64 lu:i64 ix:str mayhem:bool cbBps:u64 cb:u64 bbBps:u64 bb:u64 holders:vec *quote:pk qa:u64 vq:u64 rq:u64 hrBps:u64 hr:u64 cfu:u64 qtf:u64 b0:u64",
-  CreateEvent: "*name:str *symbol:str *uri:str *mint:pk *curve:pk *user:pk *creator:pk *ts:i64 vt:u64 vs:u64 rt:u64 sup:u64 tp:pk may:bool cash:bool quote:pk vq:u64 cfb:u64 hr:bool depth:u8",
+  TradeEvent: "*mint:pk *sol:u64 *tokens:u64 *isBuy:bool *user:pk *ts:i64 *vSol:u64 *vTok:u64 *rSol:u64 *rTok:u64 feeTo:pk feeBps:u64 fee:u64 *creator:pk cfBps:u64 cf:u64 tv:bool unc:u64 clm:u64 vol:u64 lu:i64 ix:str mayhem:bool cbBps:u64 cb:u64 bbBps:u64 bb:u64 holders:vec *quote:pk qa:u64 vq:u64 rq:u64 hrBps:u64 hr:u64 cfu:u64 qtf:u64 b0:u64",
+  CreateEvent: "*name:str *symbol:str *uri:str *mint:pk *curve:pk *user:pk *creator:pk *ts:i64 vt:u64 vs:u64 *rt:u64 sup:u64 tp:pk may:bool cash:bool quote:pk vq:u64 cfb:u64 hr:bool depth:u8",
   CompleteEvent: "*user:pk *mint:pk *curve:pk *ts:i64 quote:pk",
   BuyEvent: "*ts:i64 *baseOut:u64 maxIn:u64 ub:u64 uq:u64 *poolBase:u64 *poolQuote:u64 *quoteIn:u64 lpBps:u64 lpFee:u64 pBps:u64 pFee:u64 *quoteInLp:u64 uqIn:u64 *pool:pk *user:pk uba:pk uqa:pk pfr:pk pfra:pk *coinCreator:pk ccBps:u64 cc:u64 tv:bool unc:u64 clm:u64 vol:u64 lu:i64 minOut:u64 ix:str cbBps:u64 cb:u64 bbBps:u64 bb:u64 vq:i128 boost:bool sup:u64 hrBps:u64 hr:u64 cfu:u64",
   SellEvent: "*ts:i64 *baseIn:u64 minOut:u64 ub:u64 uq:u64 *poolBase:u64 *poolQuote:u64 *quoteOut:u64 lpBps:u64 lpFee:u64 pBps:u64 pFee:u64 *quoteOutNoLp:u64 uqOut:u64 *pool:pk *user:pk uba:pk uqa:pk pfr:pk pfra:pk *coinCreator:pk ccBps:u64 cc:u64 cbBps:u64 cb:u64 bbBps:u64 bb:u64 vq:i128 boost:bool sup:u64 hrBps:u64 hr:u64 cfu:u64",
@@ -130,8 +130,8 @@ export function parseNotification({ signature, slot, logs }, poolInfo = () => un
     if (d.skip) continue;
     if (name === "TradeEvent") {
       if (d.quote !== WSOL && d.quote !== NOPE) { r.counts.nonSolQuote++; continue; }
-      r.trades.push({ sig: signature, slot, t: d.ts, mint: d.mint, side: d.isBuy ? "buy" : "sell", sol: d.sol, tokens: d.tokens, reserveSol: d.vSol, reserveTokens: d.vTok, liqSol: d.rSol, user: d.user, creator: none(d.creator), source: "pump", pool: null });
-    } else if (name === "CreateEvent") r.creates.push({ mint: d.mint, name: d.name, symbol: d.symbol, uri: d.uri, curve: d.curve, creator: d.creator, user: d.user, t: d.ts });
+      r.trades.push({ sig: signature, slot, t: d.ts, mint: d.mint, side: d.isBuy ? "buy" : "sell", sol: d.sol, tokens: d.tokens, reserveSol: d.vSol, reserveTokens: d.vTok, liqSol: d.rSol, rTok: d.rTok, user: d.user, creator: none(d.creator), source: "pump", pool: null });
+    } else if (name === "CreateEvent") r.creates.push({ mint: d.mint, name: d.name, symbol: d.symbol, uri: d.uri, curve: d.curve, creator: d.creator, user: d.user, t: d.ts, rt: d.rt });
     else if (name === "CompleteEvent") r.completes.push({ mint: d.mint, t: d.ts });
     else if (name === "BuyEvent" || name === "SellEvent") {
       const info = local.get(d.pool) || poolInfo(d.pool);

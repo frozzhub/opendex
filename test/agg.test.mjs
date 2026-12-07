@@ -20,7 +20,7 @@ test("candles: boundaries, h/l, last by arrival, counts", () => {
   assert.equal(m.size(), 2);
   const closed = m.close(60);
   assert.equal(closed.length, 1);
-  assert.deepEqual(closed[0], { mint: "M", t: 0, o: 1, h: 1, l: 1, c: 1, v: 1, buys: 1, sells: 0 });
+  assert.deepEqual(closed[0], { mint: "M", t: 0, o: 1, h: 1, l: 1, c: 1, v: 1, bv: 1, buys: 1, sells: 0 });
   const b = m.open("M");
   assert.equal(b.t, 60);
   assert.deepEqual([b.o, b.h, b.l, b.c, b.buys, b.sells, b.v], [2, 5, 2, 3, 2, 1, 3]);

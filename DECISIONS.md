@@ -5,3 +5,5 @@
 - **2026-12-07 Lean:** the listing and trending rules are proved in Lean for the narrative. Owner asked.
 - **2026-12-07 Scope of v1:** Solana only; pump.fun and PumpSwap, SOL-quoted pools; no coin, no swap fee.
 - **2026-12-07 Profile proof:** a signed wallet message, not a memo transaction. Free and instant, and anyone can verify it from /api/profiles.json.
+- **2026-12-07 Public repo:** github.com/frozzhub/opendex, public, MIT, like qday. Owner's call. Pushed from the scrubbed orphan branch `public` (no build logs, no sample coin logos).
+- **2026-12-07 UI:** rebuilt to DexScreener's layout and behaviour (owner asked to copy it), own name/logo/accent kept.
