@@ -85,6 +85,22 @@ export class Indexer extends DurableObject {
     this.sql.exec("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, String(v));
   }
 
+  /** Once: graduated pump coins that took a fake pool before the canonical-pool rule leave the lists until their real pool trades. */
+  canonFix() {
+    let n = 0;
+    for (const r of this.sql.exec("SELECT mint, pool FROM coins WHERE pool IS NOT NULL AND (source = 'pump' OR mint LIKE '%pump')").toArray()) {
+      if (r.pool === canonicalPool(r.mint)) continue;
+      this.sql.exec("UPDATE coins SET pool = NULL, price_sol = NULL, liq_sol = NULL WHERE mint = ?", r.mint);
+      this.sql.exec("DELETE FROM candles WHERE mint = ?", r.mint);
+      this.live.delete(r.mint);
+      this.coins.delete(r.mint);
+      n++;
+    }
+    this.listCache.clear();
+    this.kv("canonFix1", n);
+    console.log("canonFix", n);
+  }
+
   // ---------- stream ----------
   async connect() {
     if (this.ws) return;
@@ -224,6 +240,7 @@ export class Indexer extends DurableObject {
     const t = now();
     // No event for 30 s (dead socket, or a subscription Helius refused): drop it and connect again in this same tick.
     if (this.h.connected && t - Math.max(this.h.lastEventAt, this.h.connectedAt || 0) > 30) { try { this.ws.close(); } catch {} this.ws = null; this.h.connected = false; }
+    if (!this.kv("canonFix1")) await this.step(t, "canonFix", () => this.canonFix());
     try { await this.connect(); } catch (e) { this.h.error = String(e.message).replace(/api-key=[^&\s]+/g, "api-key=***"); console.error("connect", this.h.error); }
     await this.step(t, "closeMinutes", () => this.closeMinutes(t));
     await this.step(t, "pools", () => this.resolvePools());

@@ -47,3 +47,20 @@ test("curve progress uses the coin's own starting token reserves when its Create
   ix.addTrade({ sig: "c1", slot: 1, t: T, mint: M, side: "buy", sol: 1e9, tokens: 1e12, reserveSol: 30e9, reserveTokens: 1e15, liqSol: 1e9, rTok: 100_000_000e6, user: addr(80), creator: null, source: "pump", pool: null });
   assert.ok(Math.abs(ix.summary(M, T).curvePct - 75) < 1e-9, "got " + ix.summary(M, T).curvePct);
 });
+
+test("one-time fix drops a graduated pump coin stuck on a fake pool, keeps one on its canonical pool", async () => {
+  const { ix, ctx } = await makeIndexer();
+  const T = Math.floor(Date.now() / 1000) - 120;
+  ix.addTrade(swap(T, FAKE, 1e6, 0.02e9)); // q9zV... first seen on a fake pool
+  const OK = "71kobFx85UFsvyHpMBAP8zz3DCTDYZs8Sr8Fkc9Vpump";
+  ix.addTrade({ ...swap(T, "9MMEuEoKTZCL3ivaRiTrztVHcUN6k8EFUXbSvzazZoQh", 1e9, 80e9), mint: OK });
+  ix.closeMinutes(T + 120);
+  ix.canonFix();
+  const row = (m) => ctx.storage.sql.exec("SELECT pool FROM coins WHERE mint = ?", m).toArray()[0];
+  assert.equal(row(MINT).pool, null);
+  assert.equal(ix.live.has(MINT), false);
+  assert.equal(ctx.storage.sql.exec("SELECT count(*) n FROM candles WHERE mint = ?", MINT).toArray()[0].n, 0);
+  assert.equal(row(OK).pool, "9MMEuEoKTZCL3ivaRiTrztVHcUN6k8EFUXbSvzazZoQh");
+  assert.equal(ix.live.has(OK), true);
+  assert.equal(ix.kv("canonFix1"), "1");
+});
