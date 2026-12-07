@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The rules · opendex</title>
+<meta name="description" content="How opendex ranks Trending, why a spot can't be bought, and who can edit a coin's profile. The rules are public, and proved in Lean.">
+<meta name="theme-color" content="#0c0c0e">
+<link rel="icon" href="/icon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:title" content="The rules · opendex">
+<meta property="og:description" content="Trending follows one public formula. Profiles are signed by the coin's creator. Both proved in Lean.">
+<meta property="og:image" content="/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="/" aria-label="opendex home"><b>o</b>pendex</a>
+    <div class="search" role="search">
+      <svg class="s-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="q" type="search" placeholder="Search mint, symbol or name" autocomplete="off" spellcheck="false" enterkeyhint="search" role="combobox" aria-label="Search coins by mint, symbol or name" aria-autocomplete="list" aria-controls="results" aria-expanded="false">
+      <kbd aria-hidden="true">/</kbd>
+      <button class="s-close" type="button" aria-label="Close search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      <div class="pop results" id="results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <div class="acts">
+      <button class="btn ghost sq search-btn" type="button" aria-label="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button>
+      <a class="btn" href="/list"><span>List<span class="long"> your</span> coin</span></a>
+      <div class="menu-w">
+        <button class="btn ghost sq on" id="moreBtn" type="button" aria-label="More pages" aria-haspopup="true" aria-expanded="false" aria-controls="moreMenu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>
+        <nav class="pop menu" id="moreMenu" aria-label="More pages" hidden>
+          <a href="/rules" aria-current="page"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></svg>Rules</a>
+          <a href="https://github.com/frozzhub/opendex/blob/main/docs/API.md" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>API<svg class="ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg></a>
+          <a href="/api/profiles.json" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></svg>Open data<svg class="ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg></a>
+          <a href="https://github.com/frozzhub/opendex" target="_blank" rel="noopener"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>GitHub<svg class="ext" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10v10"/><path d="M7 17 17 7"/></svg></a>
+        </nav>
+      </div>
+    </div>
+  </div>
+</header>
+<main class="page">
+  <h1>The rules</h1>
+  <p class="lede">opendex lists every pump.fun and PumpSwap coin that trades, from the first trade it sees. Nobody approves a listing and nobody pays for one. These are the rules for everything else, with the numbers the code uses.</p>
+  <ul class="toc">
+    <li><a href="#trending">Trending</a></li>
+    <li><a href="#tabs">The other tabs</a></li>
+    <li><a href="#profiles">Profiles</a></li>
+    <li><a href="#lean">Proved in Lean</a></li>
+    <li><a href="#data">Open data</a></li>
+  </ul>
+
+  <div class="prose">
+    <h2 id="trending">Why Trending can't be bought</h2>
+    <p>There is no paid spot. The score reads only trading on the chain: a coin's volume, trades and buys in the last hour, and its liquidity. Nothing else goes in, and the same bar applies to every coin.</p>
+    <p><b>The bar.</b> To be on Trending, a coin needs, in the last hour, at least <b>20 trades</b>, at least <b>5 of them buys</b>, and at least <b>1 SOL of liquidity</b>. Below the bar it scores 0.</p>
+    <p><b>The score.</b> Above the bar:</p>
+    <pre class="code">score = isqrt(volume in lamports) × min(trades, 2000)</pre>
+    <ul>
+      <li><b>Volume counts by its square root.</b> 100 times the SOL is 10 times the score, so one big trade can't carry a coin.</li>
+      <li><b>Trades count up to 2,000 an hour.</b> Past that, more trades add nothing, so bot spam has a ceiling.</li>
+      <li><b>Ties go by mint address.</b> Equal scores always sort the same way, whoever arrived first.</li>
+    </ul>
+    <p>Three coins in the same hour, scored with the code opendex runs:</p>
+    <table class="eg">
+      <thead><tr><th scope="col">Last hour</th><th scope="col">Volume</th><th scope="col">Trades</th><th scope="col">Score</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Many traders</th><td>50 SOL</td><td>400</td><td>89,442,400</td></tr>
+        <tr><th scope="row">One whale</th><td>5,000 SOL</td><td>20</td><td>44,721,340</td></tr>
+        <tr><th scope="row">Too few trades</th><td>10,000 SOL</td><td>19</td><td>0</td></tr>
+      </tbody>
+    </table>
+    <p>The whale moved 100 times the SOL of the first coin and scores about half as much. The third coin moved the most and isn't on Trending at all.</p>
+
+    <h2 id="tabs">The other tabs</h2>
+    <ul>
+      <li><b>New</b>: newest coins first, by when they were created.</li>
+      <li><b>Volume</b>: most volume traded in the window you pick: 5 minutes, 1 hour, 6 hours or 24 hours.</li>
+      <li><b>Gainers</b>: biggest price rise in that window, among coins that clear the Trending bar.</li>
+    </ul>
+
+    <h2 id="profiles">Who can edit a coin's profile</h2>
+    <p>A profile is a description, up to four links and a banner. Only the coin's own authorities can sign one: its <b>creator</b> as pump.fun recorded it (and its original creator, if that changed), its <b>update authority</b> and its <b>mint authority</b>. On current pump.fun coins the update and mint authorities are empty, so in practice <b>only the creator can</b>.</p>
+    <p>pump.fun's shared update authority, <code>TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM</code>, holds that role for many coins at once, so it says nothing about any one of them. It can never sign a profile.</p>
+    <p>The creator signs this text with their wallet. Signing a message costs nothing and can't move coins.</p>
+    <pre class="code">opendex profile v1
+mint: &lt;the coin's mint address&gt;
+signer: &lt;the signing wallet&gt;
+issued: &lt;unix time, in seconds&gt;
+fields: &lt;SHA-256 of the description and links&gt;
+banner: &lt;SHA-256 of the banner, or none&gt;</pre>
+    <p>opendex takes a signed update only if it is newer than the one it has, and its time is at most <b>10 minutes</b> old and at most <b>60 seconds</b> ahead of opendex's clock. So nobody can send an old signature again to roll a profile back.</p>
+    <ul>
+      <li><b>Description</b>: plain text, 500 characters at most.</li>
+      <li><b>Links</b>: https only. X on x.com or twitter.com, Telegram on t.me, Discord on discord.gg or discord.com.</li>
+      <li><b>Banner</b>: PNG, JPEG or WebP, 1 MB at most.</li>
+    </ul>
+    <p><a href="/list">Add your coin's profile</a>. It takes one signature and no fee.</p>
+
+    <h2 id="lean">Proved in Lean</h2>
+    <p>The rules are written twice: in JavaScript, which runs, and in Lean 4, where these claims are proved. Core Lean 4.36, no Mathlib, no <code>sorry</code>.</p>
+    <ul class="thm">
+      <li>A coin below the bar scores 0, and under 20 trades it scores 0 whatever its volume.<code>unlisted_zero, few_trades_zero</code></li>
+      <li>More volume or more trades never lowers a score.<code>score_mono_vol, score_mono_trades</code></li>
+      <li>Past 2,000 trades, more trades change nothing. A score is at most √volume × 2,000, so one big trade can't buy rank.<code>trades_cap, score_le_cap</code></li>
+      <li>The rank order is a strict total order, and sorting a list gives exactly one result.<code>rank_total, before_trans, rank_deterministic, sortRank_perm</code></li>
+      <li>A wallet can edit a profile exactly when it is one of the coin's authorities and not a shared one.<code>canEdit_sound, canEdit_complete</code></li>
+      <li>The same update can't be taken twice, taken updates only move forward in time, and anything dated more than 10 minutes ago is refused.<code>no_replay, chain_increasing, stale_rejected</code></li>
+      <li>The square root is the exact whole-number square root, and never decreases.<code>isqrt_spec, isqrt_mono</code></li>
+    </ul>
+    <p>Not proved: that the JavaScript matches the Lean. A test runs 20,000 cases through both, including thresholds and clock edges, and fails on any difference. <a href="https://github.com/frozzhub/opendex/tree/main/lean" target="_blank" rel="noopener">Read the proofs</a> or <a href="https://github.com/frozzhub/opendex/blob/main/src/rules.js" target="_blank" rel="noopener">the rules in JavaScript</a>.</p>
+
+    <h2 id="data">Open data</h2>
+    <p>Every profile, with its signed text and signature, is in <a href="/api/profiles.json">/api/profiles.json</a>. Anyone can check them with any Ed25519 library. The "Signed by" mark on a coin page runs the same checks in your browser.</p>
+  </div>
+</main>
+<script type="module">import { initHeader } from "/js/common.js"; initHeader();</script>
+</body>
+</html>

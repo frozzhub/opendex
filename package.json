@@ -1,0 +1,14 @@
+{
+  "name": "opendex",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test --test-concurrency=4 \"test/*.test.mjs\"",
+    "deploy:preview": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

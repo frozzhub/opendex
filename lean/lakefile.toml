@@ -1,0 +1,9 @@
+name = "opendex"
+defaultTargets = ["opendex-rules", "Opendex"]
+
+[[lean_lib]]
+name = "Opendex"
+
+[[lean_exe]]
+name = "opendex-rules"
+root = "Main"

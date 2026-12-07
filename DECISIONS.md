@@ -1,0 +1,7 @@
+# Decisions
+
+- **2026-12-07 Name:** opendex. Owner's call. An unrelated MIT repo, github.com/teop23/opendex (Solana trust card, 0 stars), uses the same name.
+- **2026-12-07 What it is:** an open-source replacement for DexScreener, with free listing. Owner's call. DexScreener is closed source, so "fork" means building our own with the same kind of layout. We copy none of their code, name, logo or look.
+- **2026-12-07 Lean:** the listing and trending rules are proved in Lean for the narrative. Owner asked.
+- **2026-12-07 Scope of v1:** Solana only; pump.fun and PumpSwap, SOL-quoted pools; no coin, no swap fee.
+- **2026-12-07 Profile proof:** a signed wallet message, not a memo transaction. Free and instant, and anyone can verify it from /api/profiles.json.
