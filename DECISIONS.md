@@ -7,3 +7,4 @@
 - **2026-12-07 Profile proof:** a signed wallet message, not a memo transaction. Free and instant, and anyone can verify it from /api/profiles.json.
 - **2026-12-07 Public repo:** github.com/frozzhub/opendex, public, MIT, like qday. Owner's call. Pushed from the scrubbed orphan branch `public` (no build logs, no sample coin logos).
 - **2026-12-07 UI:** rebuilt to DexScreener's layout and behaviour (owner asked to copy it), own name/logo/accent kept.
+- **2026-12-08 Chart legend:** the open/high/low/close line on the coin chart shows only while the pointer is on the chart, so it never repeats the price at rest. Owner chose to keep it hover-only.
