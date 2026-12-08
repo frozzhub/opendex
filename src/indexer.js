@@ -7,7 +7,7 @@ import { WalletStats, Makers } from "./wallets.js";
 import { rpc, rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, uriImage } from "./chain.js";
 import { verifyProfile } from "./profile.js";
 import { bondingCurve, canonicalPool } from "./pda.js";
-import { listed, trendScore, compareRank } from "./rules.js";
+import { listed, trendScore, compareRank, suspectSelf, tickerOwners, tickerKey } from "./rules.js";
 
 const DAY = 86400;
 const TICK_MS = 5000;
@@ -417,18 +417,39 @@ export class Indexer extends DurableObject {
   }
 
   /** Tab order is cached 3 s per tab and window; filters run per request on the cached order. mints = exactly those coins, in order. */
+  /** Every live coin's summary once, judged by the fake-coin filter; tabs hold references to these rows. */
+  buildSums(t) {
+    const rows = [...this.live.keys()].map((m) => this.summary(m, t)).filter(Boolean);
+    for (const r of rows) r.suspect = suspectSelf(r);
+    this.owners = tickerOwners(rows);
+    for (const r of rows) this.markCopy(r);
+    this.sums = { at: Date.now(), rows };
+  }
+  markCopy(r) {
+    const owner = this.owners?.get(tickerKey(r.symbol));
+    if (owner && owner !== r.mint) { r.suspect.push("copy"); r.copyOf = owner; }
+  }
+  /** One coin judged outside a list build (coin page, search, watchlist), against the last build's ticker owners. */
+  judged(s) {
+    if (!s) return s;
+    if (!this.owners) this.buildSums(now());
+    s.suspect = suspectSelf(s);
+    this.markCopy(s);
+    return s;
+  }
+
   list({ tab = "trending", window = "h24", limit = 50, offset = 0, filters = {}, mints = null }) {
     const t = now();
     const meta = { solUsd: this.solUsd, updatedAt: t };
     if (mints) {
-      const coins = mints.map((m) => this.summary(m, t)).filter(Boolean).map(strip);
+      const coins = mints.map((m) => this.judged(this.summary(m, t))).filter(Boolean).map(strip);
       return { coins, total: coins.length, ...meta };
     }
     // Only volume and gainers order by the window; the other tabs share one entry for every window.
     const key = tab === "volume" || tab === "gainers" ? `${tab}:${window}` : tab;
     let all = this.listCache.get(key);
     if (!all || all.at < Date.now() - 3000) {
-      if (!this.sums || this.sums.at < Date.now() - 3000) this.sums = { at: Date.now(), rows: [...this.live.keys()].map((m) => this.summary(m, t)).filter(Boolean) }; // built once; tabs hold references
+      if (!this.sums || this.sums.at < Date.now() - 3000) this.buildSums(t);
       let rows = this.sums.rows;
       if (tab === "trending") rows = rows.filter((r) => r.listed).sort((a, b) => compareRank({ mint: a.mint, stats: a._rules }, { mint: b.mint, stats: b._rules }));
       else if (tab === "new") rows = rows.filter((r) => r.createdAt).sort((a, b) => b.createdAt - a.createdAt || (a.mint < b.mint ? -1 : 1));
@@ -442,6 +463,7 @@ export class Indexer extends DurableObject {
     const f = filters;
     const has = (x) => x != null;
     const rows = all.rows.filter((r) => {
+      if (!f.suspect && r.suspect.length) return false; // fake-coin filter, on unless asked off
       if ((has(f.minLiq) && !(r.liqUsd >= f.minLiq)) || (has(f.maxLiq) && !(r.liqUsd <= f.maxLiq))) return false;
       if ((has(f.minMcap) && !(r.mcapUsd >= f.minMcap)) || (has(f.maxMcap) && !(r.mcapUsd <= f.maxMcap))) return false;
       if (has(f.minVol) && !(r.vol[window] >= f.minVol)) return false;
@@ -455,7 +477,8 @@ export class Indexer extends DurableObject {
       if (f.venue) { const onCurve = r.source === "pump" && !r.complete; if ((f.venue === "curve") !== onCurve) return false; }
       return true;
     });
-    return { coins: rows.slice(offset, offset + limit).map(strip), total: rows.length, ...meta };
+    const hidden = f.suspect ? 0 : all.rows.reduce((n, r) => n + (r.suspect.length > 0), 0); // before the user's own filters
+    return { coins: rows.slice(offset, offset + limit).map(strip), total: rows.length, hidden, ...meta };
   }
 
   search(q) {
@@ -465,7 +488,7 @@ export class Indexer extends DurableObject {
     const like = q.replace(/[%_]/g, "") + "%";
     const mints = this.sql.exec("SELECT mint FROM coins WHERE mint = ? OR symbol LIKE ? OR name LIKE ? LIMIT 200", q, like, like).toArray().map((r) => r.mint);
     const t = now();
-    const rows = mints.map((m) => this.summary(m, t)).filter(Boolean).sort((a, b) => b.vol.h24 - a.vol.h24).slice(0, 20);
+    const rows = mints.map((m) => this.judged(this.summary(m, t))).filter(Boolean).sort((a, b) => (a.suspect.length > 0) - (b.suspect.length > 0) || b.vol.h24 - a.vol.h24).slice(0, 20); // coins the filter trusts first
     return { coins: rows.map(strip) };
   }
 
@@ -481,6 +504,17 @@ export class Indexer extends DurableObject {
     if (c.mutable && c.update_auth && c.source !== "pump") flags.push({ id: "mutableMetadata", level: "info", text: "Name and image can still be changed by the update authority." });
     if (!p) flags.push({ id: "noProfile", level: "info", text: "No signed profile yet." });
     if (c.created_at > now() - 3600) flags.push({ id: "new", level: "info", text: "Created less than an hour ago." });
+    if (s) this.judged(s);
+    const fmt = (n) => "$" + (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : Math.round(n));
+    for (const id of s?.suspect || []) {
+      const tx = s.txns.h1.buys + s.txns.h1.sells;
+      const text = { seeded: "Its pool holds more than half the supply, so whoever made the pool seeded it. Fake copies are made this way.",
+        dust: s.vol.h1 > 20_000 && s.liqUsd < 2_000 ? `${fmt(s.vol.h1)} traded in the last hour on ${fmt(s.liqUsd)} of liquidity: bots trading with themselves.`
+          : `Its pool holds only ${fmt(s.liqUsd || 0)}, so its price and market cap mean nothing.`,
+        wash: `${tx.toLocaleString("en-US")} trades in the last hour from only ${s.makers.h1} wallets.`,
+        copy: "Another coin with this ticker has more liquidity. This one may be a copy." }[id];
+      flags.push({ id, level: "warn", text, ...(id === "copy" ? { copyOf: s.copyOf } : {}) });
+    }
     const stats = s ? Object.fromEntries(Object.keys(WINDOWS).map((k) => [k, { buys: s.txns[k].buys, sells: s.txns[k].sells, buyVolUsd: s._buyVol[k], sellVolUsd: s._sellVol[k], ...s._counts[k] }])) : null;
     const entries = this.wallets.entries(mint);
     let boughtTok = 0, soldTok = 0, devSells = 0;

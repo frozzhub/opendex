@@ -55,6 +55,7 @@ function draw(root, mint, first, signal) {
     el("div", { class: "c-acts" }, starBtn(mint, signal), copyBtn(() => location.href, "Copy link to this page", "icon-btn", 16, [], "share")));
   const pxB = el("b"), pxCh = el("span"), pxSol = el("small");
   const priceBlock = el("div", { class: "ch-price" }, pxB, pxCh, pxSol);
+  const fakeEl = el("p", { class: "c-fake", role: "note", hidden: true }); // the fake-coin rules this coin trips, above the fold
 
   // ---------- chart and its tools ----------
   const seg = (label, items, cur, on, cls = "seg") => {
@@ -94,7 +95,7 @@ function draw(root, mint, first, signal) {
   const info = el("aside", { class: "info", id: "panel-info", "aria-label": "Coin info" });
 
   const page = el("div", { class: "coin" },
-    el("div", { class: "c-main" }, head, priceBlock, tools, chartBox,
+    el("div", { class: "c-main" }, head, fakeEl, priceBlock, tools, chartBox,
       el("p", { class: "attrib" }, "Candles from the on-chain trades opendex has seen. Chart by ", el("a", { href: "https://www.tradingview.com/", target: "_blank", rel: "noopener", text: "TradingView Lightweight Charts" }), "."),
       el("div", { class: "c-tabs" }, tablist, tabTools), el("div", { class: "c-panels" }, Object.values(panels))),
     info);
@@ -394,8 +395,14 @@ function draw(root, mint, first, signal) {
     const lk = JSON.stringify(list);
     if (lk !== flagsKey) {
       flagsKey = lk;
+      const fk = list.filter((f) => (coin.suspect || []).includes(f.id));
+      fakeEl.hidden = !fk.length;
+      fakeEl.replaceChildren(...(fk.length ? [el("span", { html: icon("alert", 15) }), el("span", {}, el("b", { text: "Likely fake. " }), fk.map((f) => f.text).join(" "),
+        fk.some((f) => f.copyOf) ? [" ", el("a", { href: "/t/" + fk.find((f) => f.copyOf).copyOf, text: "See that coin" }), " ·"] : null,
+        " ", el("a", { href: "/rules#fakes", text: "How we tell" }))] : []));
       audit.replaceChildren(...(list.length
-        ? list.map((f) => el("li", { class: f.level, html: icon(f.level === "warn" ? "alert" : "info", 15) }, el("span", { text: f.text })))
+        ? list.map((f) => el("li", { class: f.level, html: icon(f.level === "warn" ? "alert" : "info", 15) }, el("span", { text: f.text },
+          f.copyOf ? [" ", el("a", { class: "lnk", href: "/t/" + f.copyOf, text: "See that coin" })] : null)))
         : [el("li", { html: icon("check", 15) }, el("span", { text: "No flags raised." }))]));
     }
 

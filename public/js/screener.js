@@ -18,6 +18,8 @@ const INTRO = {
 const COLS = [["rank", "#"], ["tok", "Token"], ["price", "Price"], ["age", "Age"], ["txns", "Txns"], ["vol", "Volume"], ["makers", "Makers"],
   ["m5", "5M"], ["h1", "1H"], ["h6", "6H"], ["h24", "24H"], ["liq", "Liquidity"], ["mcap", "Mcap"], ["spark", "Last 24H"],
   ["av", ""], ["meta", ""]]; // the last two only show on phones, where a row becomes two lines
+// why a row is marked as a likely fake (same rules as /rules#fakes)
+const SUS = { seeded: "Pool seeded with most of the supply", dust: "Heavy volume on tiny liquidity", wash: "Most trades come from a few wallets", copy: "A coin with more liquidity has this ticker" };
 const TIPS = { txns: "Buys and sells in the window", vol: "USD traded in the window", makers: "Wallets that traded in the window. Counted only for windows the indexer has watched in full; otherwise –.",
   liq: "SOL in the curve or pool, both sides, in USD", age: "Time since the coin was created", spark: "Hourly price over the last 24 hours" };
 const NUM_F = ["minLiq", "maxLiq", "minMcap", "maxMcap", "minVol", "minTxns", "minAge", "maxAge"];
@@ -32,7 +34,7 @@ export function mount(root, { tab, signal }) {
   let sort = COLS.some(([k]) => k === q.get("sort") && VAL[k]) ? q.get("sort") : null;
   let dir = q.get("dir") === "asc" ? "asc" : "desc";
   const f = readFilters(q);
-  let pages = 1, total = 0, first = true, gen = 0, paused = false, pending = false, last = [];
+  let pages = 1, total = 0, hiddenN = 0, first = true, gen = 0, paused = false, pending = false, last = [];
   const rows = new Map(), ranks = new Map();
   const isWatch = tab === "watchlist";
 
@@ -58,10 +60,11 @@ export function mount(root, { tab, signal }) {
   const line = el("p", { class: "one-line", hidden: true });
   const more = el("button", { class: "btn ghost", type: "button", text: `Show ${PAGE} more`, onclick: () => { pages++; more.disabled = true; load(true).finally(() => (more.disabled = false)); } });
   const moreRow = el("div", { class: "more-row", hidden: true }, more);
+  const fakeNote = el("p", { class: "fake-note", hidden: true });
 
   root.append(strip, el("section", { class: "scr" },
     el("h1", { class: "sr", text: TITLE[tab] }),
-    el("div", { class: "scr-intro" }, intro),
+    el("div", { class: "scr-intro" }, intro, fakeNote),
     el("div", { class: "bar" }, tabsEl, el("div", { class: "bar-r" }, pausedEl, rankDd, winSeg, fWrap, fClear)),
     el("div", { class: "tbl-wrap" }, table), line, moreRow));
 
@@ -84,6 +87,7 @@ export function mount(root, { tab, signal }) {
     if (win !== "h1") u.set("w", win);
     for (const k of NUM_F) if (f[k] != null) u.set(k, String(f[k]));
     if (f.profile) u.set("profile", "1");
+    if (f.suspect) u.set("suspect", "1");
     if (f.venue) u.set("venue", f.venue);
     return u;
   }
@@ -123,7 +127,7 @@ export function mount(root, { tab, signal }) {
   }
 
   // ---------- filters ----------
-  function activeFilters() { return NUM_F.filter((k) => f[k] != null).length + (f.profile ? 1 : 0) + (f.venue ? 1 : 0); }
+  function activeFilters() { return NUM_F.filter((k) => f[k] != null).length + (f.profile ? 1 : 0) + (f.venue ? 1 : 0) + (f.suspect ? 1 : 0); }
   function clearFilters() { for (const k of Object.keys(f)) delete f[k]; }
   function filterPanel() {
     const inp = (k, ph, aff, suf) => el("label", { class: "affix" + (suf ? " suf" : "") }, el("span", { class: "sr", text: ph }),
@@ -133,6 +137,7 @@ export function mount(root, { tab, signal }) {
       [["", "All"], ["curve", "Curve"], ["amm", "PumpSwap"]].map(([v, t]) => el("button", { type: "button", "data-v": v, "aria-pressed": "false", text: t,
         onclick: (e) => $$("button", venueSeg).forEach((x) => x.setAttribute("aria-pressed", String(x === e.currentTarget))) })));
     const prof = el("input", { type: "checkbox", name: "profile" });
+    const sus = el("input", { type: "checkbox", name: "suspect" });
     const err = el("p", { class: "hint bad", role: "alert" });
     const panel = el("form", { class: "pop filters", role: "dialog", "aria-label": "Filters", hidden: true, novalidate: true },
       el("h2", { text: "Filters" }),
@@ -143,6 +148,7 @@ export function mount(root, { tab, signal }) {
       row("Age", inp("minAge", "Min hours", "h", true), inp("maxAge", "Max hours", "h", true)),
       row("Venue", venueSeg),
       row("Profile", el("label", { class: "chk" }, prof, "Signed profile only")),
+      row("Fakes", el("label", { class: "chk" }, sus, "Show likely fakes")),
       err,
       el("div", { class: "f-foot" },
         el("button", { class: "btn ghost sm", type: "button", text: "Reset", onclick: () => { clearFilters(); fill(); } }),
@@ -150,6 +156,7 @@ export function mount(root, { tab, signal }) {
     function fill() {
       for (const k of NUM_F) { const n = $(`[name=${k}]`, panel); n.value = f[k] == null ? "" : short(f[k]); n.removeAttribute("aria-invalid"); }
       prof.checked = !!f.profile;
+      sus.checked = !!f.suspect;
       $$("button", venueSeg).forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === (f.venue || ""))));
       err.textContent = "";
     }
@@ -166,6 +173,7 @@ export function mount(root, { tab, signal }) {
       clearFilters();
       Object.assign(f, next);
       if (prof.checked) f.profile = true;
+      if (sus.checked) f.suspect = true;
       const v = $("[aria-pressed=true]", venueSeg)?.dataset.v;
       if (v) f.venue = v;
       close(true);
@@ -190,9 +198,10 @@ export function mount(root, { tab, signal }) {
     r.sym = el("b", { class: "sym" });
     r.nm = el("span", { class: "nm" });
     r.sig = el("span", { class: "sig", html: icon("badge", 14), hidden: true }, el("span", { class: "sr", text: "Signed profile" }));
+    r.sus = el("span", { class: "sus-ic", html: icon("alert", 13), hidden: true });
     r.ven = el("span", { class: "ven-slot" });
     r.mAge = el("span", { class: "m-age ago" }); // phones show the age here, next to the name
-    r.c.tok.append(el("div", { class: "tok" }, r.av, el("a", { class: "rl names", href: "/t/" + c.mint }, r.sym, r.nm), r.sig, r.ven, r.mAge));
+    r.c.tok.append(el("div", { class: "tok" }, r.av, el("a", { class: "rl names", href: "/t/" + c.mint }, r.sym, r.nm), r.sig, r.sus, r.ven, r.mAge));
     r.px = el("span", { class: "px" });
     r.c.price.append(r.px);
     r.age = el("span", { class: "ago" });
@@ -220,6 +229,10 @@ export function mount(root, { tab, signal }) {
     set(r.nm, nameOf(c));
     r.c.tok.title = `${symbolOf(c)} ${nameOf(c)}`.trim(); // the full name when the cell cuts it short
     r.sig.hidden = !c.profile;
+    const why = (c.suspect || []).map((k) => SUS[k] || k).join(". ");
+    r.sus.hidden = !why;
+    r.sus.title = why ? "Likely fake: " + why : "";
+    r.tr.classList.toggle("sus", !!why);
     const vk = `${c.source}${c.complete}${c.curvePct == null ? "" : Math.floor(c.curvePct)}`;
     if (vk !== L.vk) r.ven.replaceChildren(venue(c));
     if (c.createdAt) { r.age.dataset.t = c.createdAt; r.age.title = when(c.createdAt); } // the 1s ticker in common.js keeps it current
@@ -332,6 +345,7 @@ export function mount(root, { tab, signal }) {
         coins = [];
         for (const r of res) for (const c of r.coins) if (!seen.has(c.mint)) { seen.add(c.mint); coins.push(c); }
         total = res[0].total;
+        hiddenN = res[0].hidden || 0;
       }
       if (my !== gen || (paused && !force && !first)) { pending = true; return; }
       ranks.clear();
@@ -339,6 +353,7 @@ export function mount(root, { tab, signal }) {
       render(coins, true);
       moreRow.hidden = isWatch || coins.length >= total || pages * PAGE >= 5000;
       line.hidden = coins.length > 0;
+      noteFakes();
       if (!coins.length) emptyLine();
     } catch (e) {
       if (my !== gen) return;
@@ -346,6 +361,14 @@ export function mount(root, { tab, signal }) {
       line.hidden = false;
       line.replaceChildren(`${rows.size ? "Couldn't refresh." : "Couldn't load coins."} ${e.message} Trying again every 5 seconds.`);
     }
+  }
+
+  function noteFakes() {
+    const show = (on) => (e) => { e.preventDefault(); if (on) f.suspect = true; else delete f.suspect; reset(); };
+    const how = el("a", { href: "/rules#fakes", text: "How we tell" });
+    if (f.suspect) fakeNote.replaceChildren("Showing likely fakes, marked ", el("span", { class: "sus-ic", html: icon("alert", 12) }), ". ", el("a", { href: "#", text: "Hide them", onclick: show(false) }), " · ", how);
+    else if (hiddenN) fakeNote.replaceChildren(`${count(hiddenN)} likely fake${hiddenN > 1 ? "s" : ""} hidden. `, el("a", { href: "#", text: "Show them", onclick: show(true) }), " · ", how);
+    fakeNote.hidden = isWatch || !(f.suspect || hiddenN);
   }
 
   function emptyLine() {
@@ -425,6 +448,7 @@ function readFilters(q) {
     if (Number.isFinite(n) && n >= 0) f[k] = n;
   }
   if (q.get("profile") === "1") f.profile = true;
+  if (q.get("suspect") === "1") f.suspect = true;
   if (q.get("venue") === "curve" || q.get("venue") === "amm") f.venue = q.get("venue");
   return f;
 }

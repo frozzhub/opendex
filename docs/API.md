@@ -107,3 +107,9 @@ Unchanged shape. Optional `?maker=<wallet>` returns only that wallet's trades fr
 ### Health fields (2026-12-07)
 `makersWindow` (seconds of complete makers/buyers/sellers history, up to 24 h), `makerEntries`, `tradersWindow` (seconds covered by `/api/traders`, up to 6 h), `walletEntries`. Makers counts hash each wallet to 32 bits per coin, so two wallets can very rarely be counted as one.
 Graduated pump.fun coins are priced only from the PumpSwap pool pump.fun migrated them into (derived from the mint). Curve progress uses the coin's own starting token reserves when we saw its CreateEvent, else pump.fun's standard 793,100,000.
+
+### Likely fakes (2026-12-08)
+Rules and thresholds: `src/rules.js` (`suspectSelf`, `tickerOwners`), explained at `/rules#fakes`. They are a display rule, separate from the Lean-proved rank.
+- Every Summary gets `suspect: string[]`, empty for a clean coin, else any of `"seeded"` (off the curve, `liqUsd > mcapUsd`), `"dust"` (`liqUsd < 2000` and `vol.h1 > 20000`, or off the curve with `liqUsd` under 100 or null), `"wash"` (at least 300 trades in `h1` and more than 50 per `makers.h1`; skipped when `makers.h1` is null), `"copy"` (a coin with more `liqUsd` and no other reason holds this ticker, case-insensitive, leading `$` ignored). A `"copy"` coin also gets `copyOf: <mint of that coin>`.
+- `GET /api/coins` (tab mode) leaves out coins with any reason unless `suspect=1`, and returns `hidden`: how many coins in the tab were left out, counted before the other filters (0 when `suspect=1`). `mints=` mode never hides.
+- `/api/search` returns them after the clean ones. `/api/coin/:mint` always answers, with one `warn` flag per reason (`id` = the reason; the `copy` flag carries `copyOf`).

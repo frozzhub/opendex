@@ -27,6 +27,7 @@
   <ul class="toc">
     <li><a href="#trending">Trending</a></li>
     <li><a href="#tabs">The other lists</a></li>
+    <li><a href="#fakes">Likely fakes</a></li>
     <li><a href="#profiles">Profiles</a></li>
     <li><a href="#lean">Proved in Lean</a></li>
     <li><a href="#data">Open data</a></li>
@@ -62,7 +63,17 @@
       <li><b>Graduated</b>: coins that filled their curve and moved to a PumpSwap pool, the most recent graduation first.</li>
       <li><b>Gainers</b>: biggest price rise in the window you pick, among coins that clear the Trending bar.</li>
     </ul>
-    <p>Filters (liquidity, market cap, volume, trades, age, venue, signed profile) only remove coins from a list. They never change the order.</p>
+    <p>Filters (liquidity, market cap, volume, trades, age, venue, signed profile) only remove coins from a list, and "Show likely fakes" only adds back the coins hidden below. None of them change the order.</p>
+
+    <h2 id="fakes">Likely fakes are hidden</h2>
+    <p>Anyone can make a coin with any name, and anyone can trade with themselves. Every list hides a coin that trips one of these four rules. Each one only reads numbers you can see on the coin's page.</p>
+    <ul>
+      <li><b>Copy</b>: another coin with the same ticker has more liquidity. The one with the most that trips no other rule keeps the ticker. Liquidity, not market cap, because a pool with a few dollars in it can show any market cap.</li>
+      <li><b>Seeded pool</b>: off the bonding curve, its liquidity is bigger than its market cap. The pool holds most of the supply, so whoever made the pool put it there.</li>
+      <li><b>Dust pool</b>: more than <b>$20,000</b> traded in the last hour on less than <b>$2,000</b> of liquidity, or, off the bonding curve, less than <b>$100</b> in the pool at all.</li>
+      <li><b>Wash trading</b>: at least <b>300</b> trades in the last hour, and more than <b>50</b> trades per wallet.</li>
+    </ul>
+    <p>The screener says how many coins it hid. <b>Show likely fakes</b> in Filters brings them back, dimmed and marked. A coin's own page always loads and lists the rule it tripped. Search shows them too, after the others. These rules sit apart from the Trending score and its proofs below: they decide what is shown, never the order.</p>
 
     <h2 id="profiles">Who can edit a coin's profile</h2>
     <p>A profile is a description, up to four links and a banner. Only the coin's own authorities can sign one: its <b>creator</b> as pump.fun recorded it (and its original creator, if that changed), its <b>update authority</b> and its <b>mint authority</b>. On current pump.fun coins the update and mint authorities are empty, so in practice <b>only the creator can</b>.</p>

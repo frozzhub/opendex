@@ -113,6 +113,7 @@ export function filters(q) {
     if (Number.isFinite(n)) f[k] = Math.min(1e15, Math.max(0, n));
   }
   if (q.get("profile") === "1") f.profile = true;
+  if (q.get("suspect") === "1") f.suspect = true; // show coins the fake-coin filter hides
   if (q.get("venue") === "curve" || q.get("venue") === "amm") f.venue = q.get("venue");
   return f;
 }
