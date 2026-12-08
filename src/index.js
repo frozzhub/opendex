@@ -1,5 +1,6 @@
 // opendex Worker: /api/* goes to the one Indexer Durable Object; everything else is static from public/.
 export { Indexer } from "./indexer.js";
+import { uriJson } from "./chain.js";
 
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const MAX_BODY = 1_500_000; // 1 MB banner as base64 plus fields
@@ -50,7 +51,7 @@ async function api(req, env, url) {
   if (req.method !== "GET") return err(405, "Method not allowed.");
 
   const mint = p[1];
-  if (p.length >= 2 && ["coin", "candles", "trades", "traders", "holders", "profile", "image"].includes(p[0]) && !MINT.test(mint)) return err(400, "That isn't a Solana address.");
+  if (p.length >= 2 && ["coin", "candles", "trades", "traders", "holders", "profile", "image", "meta"].includes(p[0]) && !MINT.test(mint)) return err(400, "That isn't a Solana address.");
   switch (p[0]) {
     case "health": return json(await ix.health(), 200, 1);
     case "coins": {
@@ -98,6 +99,7 @@ async function api(req, env, url) {
       return r ? json(r, 200, 10) : err(404, "No profile yet.");
     }
     case "image": return image(mint, await ix.imageUrl(mint));
+    case "meta": return json(await coinMeta(await ix.metaUri(mint)), 200, 3600);
     case "profiles.json": return json(await ix.profiles(), 200, 30);
   }
   return err(404, "Not found.");
@@ -116,6 +118,32 @@ export function filters(q) {
   if (q.get("suspect") === "1") f.suspect = true; // show coins the fake-coin filter hides
   if (q.get("venue") === "curve" || q.get("venue") === "amm") f.venue = q.get("venue");
   return f;
+}
+
+// The creator's own description and links from the token's metadata JSON. Unsigned: anyone who made the coin wrote it.
+async function coinMeta(uri) {
+  if (!uri) return cleanMeta(null);
+  const cid = uri.match(/\/ipfs\/([A-Za-z0-9]{46,64})/)?.[1];
+  // ipfs.io now answers 429 and pump's Pinata gateway serves only what pump pinned; Filebase served the rest (checked 2026-12-08)
+  for (const u of cid ? [`https://ipfs.filebase.io/ipfs/${cid}`, `https://pump.mypinata.cloud/ipfs/${cid}`, uri] : [uri]) {
+    const j = await uriJson(u);
+    if (j) return cleanMeta(j);
+  }
+  return cleanMeta(null);
+}
+const LINK_HOSTS = { twitter: /^(www\.)?(x|twitter)\.com$/, telegram: /^(www\.)?(t\.me|telegram\.me)$/, website: /./ };
+export function cleanMeta(j) {
+  const description = typeof j?.description === "string" ? j.description.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 600) : "";
+  const links = [];
+  for (const [kind, re] of Object.entries(LINK_HOSTS)) {
+    let raw = j?.[kind] ?? j?.extensions?.[kind];
+    if (typeof raw !== "string" || raw.length > 300) continue;
+    raw = raw.trim();
+    if (kind === "telegram" && /^t\.me\//i.test(raw)) raw = "https://" + raw;
+    if (kind === "twitter" && /^@?\w{1,15}$/.test(raw)) raw = "https://x.com/" + raw.replace("@", "");
+    try { const u = new URL(raw); if (u.protocol === "https:" && re.test(u.hostname) && !u.username && !u.password) links.push({ kind, url: u.href }); } catch {}
+  }
+  return { description, links };
 }
 
 const IMG_MAX = 512 * 1024;

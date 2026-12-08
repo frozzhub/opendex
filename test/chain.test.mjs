@@ -13,7 +13,7 @@ test.afterEach(() => { globalThis.fetch = realFetch; });
 
 test("assetsBatch maps DAS fields, skips nulls, splits at 1000", async () => {
   stub((u, i, n) => jsonRes({ result: n === 1
-    ? [{ id: "M1", content: { metadata: { name: "N", symbol: "S" }, links: { image: "https://i" } }, token_info: { decimals: 6, supply: 123, mint_authority: "MA", freeze_authority: "FA" }, authorities: [{ address: "UA", scopes: ["full"] }], mutable: true }, null]
+    ? [{ id: "M1", content: { json_uri: "https://u", metadata: { name: "N", symbol: "S" }, links: { image: "https://i" } }, token_info: { decimals: 6, supply: 123, mint_authority: "MA", freeze_authority: "FA" }, authorities: [{ address: "UA", scopes: ["full"] }], mutable: true }, null]
     : [] }));
   const mints = Array.from({ length: 1001 }, (_, i) => "M" + i);
   mints[0] = "M1";
@@ -22,7 +22,7 @@ test("assetsBatch maps DAS fields, skips nulls, splits at 1000", async () => {
   assert.equal(calls[0].body.method, "getAssetBatch");
   assert.equal(calls[0].body.params.ids.length, 1000);
   assert.equal(calls[1].body.params.ids.length, 1);
-  assert.deepEqual(m.get("M1"), { name: "N", symbol: "S", image: "https://i", decimals: 6, supply: 123, updateAuthority: "UA", mintAuthority: "MA", freezeAuthority: "FA", mutable: true });
+  assert.deepEqual(m.get("M1"), { name: "N", symbol: "S", image: "https://i", uri: "https://u", decimals: 6, supply: 123, updateAuthority: "UA", mintAuthority: "MA", freezeAuthority: "FA", mutable: true });
   assert.equal(m.size, 1);
 });
 

@@ -12,6 +12,7 @@ at the end).
 | GMGN | screenshots 2026-12-07 (token page, trending table, Trenches) | Pause the live feed while the pointer is over a list, and say it is paused. Tab row under the chart (Trades, Top traders, Holders). Price/MCap and USD/SOL toggles on the chart. Trade markers on candles, dev trades marked. Three live columns (Trenches). |
 | Jupiter | screenshots 2026-12-07 (token page, trades tab, Pulse list) | Subscript-zero prices (`$0.0₄36`). A 24h sparkline column on wide screens. Star at the start of the row. Trades filter row (type, size). Copy and share icons in the token header. |
 | Axiom Pulse | docs (research/screener-features.md) | New / Final stretch / Migrated as three columns. Curve progress drawn as a ring around the coin image. |
+| pump.fun | owner's brief, 2026-12-08 (coin page) | Market cap as the coin's headline number. Bonding curve progress with the SOL in the curve. The creator's description and links on the coin page, and how long ago it was created. |
 
 ## Layout
 
@@ -19,8 +20,16 @@ at the end).
   opens it as a drawer. Top bar 52 px: search (`/` focuses it, arrows and Enter pick a result) and "List your coin".
 - **Screener** (`/`, `/new`, `/graduating`, `/graduated`, `/gainers`, `/watchlist`): trending strip (36 px, scrolls
   sideways by hand, never moves by itself), one-line intro, controls (tabs, rank by, window, Filters), table.
-- **Coin** (`/t/:mint`): main column with header row, chart and tabs (Transactions, Top traders, Holders); info panel
-  340 px on the right at 1100 px and wider. Phones stack header, price, chart, then Info / Txns / Traders / Holders tabs.
+- **Coin** (`/t/:mint`). Header: coin image (curve ring while on the curve), symbol and name, a meta line (venue, age,
+  CA chip, the creator's links), then market cap, price with its SOL price, and liquidity; star, ··· and "Swap on
+  Jupiter" on the right. When the main column is 1060 px or wider the header is one band. A "Likely fake" strip sits
+  under the header when the coin trips a fake rule. Then the chart toolbar (one row), the chart, and the Transactions /
+  Top traders / Holders pane. The info panel (340 px, 312 px under 1280 px) holds, in order: bonding curve (on the
+  curve only), window tabs with txns, volume, net volume and makers, Audit, About, Details, and two quiet end lines
+  (add a profile, chart credit). From 1100 px the page is the window's height: the window never scrolls, the pane and
+  the panel scroll inside themselves, and the table head sticks. Under 1100 px it is one column and the panel becomes
+  the Info tab (first on phones), in two columns from 700 px. Phones: symbol over name beside the actions, then the
+  meta line, then the three numbers; the chart toolbar scrolls sideways inside itself, never the page.
 - **Pulse** (`/pulse`): three columns New / Graduating / Graduated; one column at a time on phones.
 - **Multichart** (`/multichart`): 2, 4 or 6 charts from the watchlist, or added by search.
 - Content pages (`/list`, `/rules`) keep the shell and a 720 px text column.
@@ -37,7 +46,7 @@ One family: **Inter** (Google Fonts, variable, optical size axis), tabular figur
 | UI text, buttons, inputs | 14 px / 500 |
 | Section headings | 15 px / 600 |
 | Coin symbol in the header | 18 px / 700 |
-| Price in the info panel | 16 px / 600; phone price block 28 px / 700 |
+| Market cap in the coin header | 26 px / 700, 24 px on phones; price and liquidity beside it 15 px / 600 |
 | Wordmark | 20 px / 700, -0.04em, lowercase, amber "o" |
 
 ## Colour
@@ -77,6 +86,21 @@ Green and red mean direction only. Warnings are written in `--text` with an aler
   ages `3m` / `5h` / `2d` that tick. A phone row shows MC and Vol, plus Liq from 390 px up; a stat that does not fit
   is dropped whole, never cut mid-number.
 - Unknown values show "–" with a title saying why (makers outside the watched span, change with no earlier price).
+  On the coin page a row with nothing to say is left out instead (dev holdings when the creator is unknown), and makers
+  say how much of the window opendex has watched so far ("Counting: 28m of 1h watched", with a thin bar).
+- Coin page, one number in one place: market cap, price and liquidity only in the header; price change only on the
+  window tabs; the top 10 holders' share only in Audit (the Holders tab says it only when Audit isn't beside it); the
+  fake-coin reasons only in the strip. The chart legend shows only while the pointer is on the chart, because at rest
+  it would repeat the price.
+- Holders come from RPC, so the coin page reads them only when Audit scrolls into view or the Holders tab opens, and
+  both share one answer for 55 s.
+- The creator's own description and links (token metadata) are marked "Written by the creator in the coin's metadata.
+  opendex hasn't checked it." A signed profile replaces them.
+- Secondary links go in a "···" menu (arrows, Home/End, Esc, closes on a pick or an outside click). Copying the page link
+  turns the ··· itself into a check for 1.5 s.
+- SOL amounts in tight spots carry Solana's mark in one colour instead of the word.
+- The "Likely fake" strip uses the sample-data hatch, words in `--text` with an alert icon, and links to the coin it
+  copies and to the rules.
 - Copying swaps the copy icon for a check for 1.5 s. No toasts.
 - Skeleton rows while loading. Empty states are one line, only when a list is truly empty.
 - Hover state on everything clickable, `:focus-visible` ring in amber, 44 px tap targets on phones.
@@ -93,5 +117,6 @@ under 4.5:1, numbers not from the API.
 
 - Inter is allowed (kit: no Inter) and one family only (kit: three type roles), because the owner said so.
 - No toast system: copy confirmation is an inline icon swap (owner).
-- The trending strip and the info-panel boxes stay because DexScreener has them and the owner asked for them; the strip
-  never scrolls by itself.
+- The trending strip stays because DexScreener has it and the owner asked for it; it never scrolls by itself. The coin
+  page's info-panel boxes (price in USD and SOL, liquidity, market cap) became the header's number row in the
+  2026-12-08 redesign the owner asked for, so each number shows once.

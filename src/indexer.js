@@ -355,9 +355,9 @@ export class Indexer extends DurableObject {
         if (r && r.meta_tries < 3) this.metaQueue.add(mint);
         continue;
       }
-      this.sql.exec(`UPDATE coins SET name = coalesce(name, ?), symbol = coalesce(symbol, ?), image = coalesce(image, ?), decimals = ?, supply = ?,
+      this.sql.exec(`UPDATE coins SET name = coalesce(name, ?), symbol = coalesce(symbol, ?), image = coalesce(image, ?), uri = coalesce(uri, ?), decimals = ?, supply = ?,
           update_auth = ?, mint_auth = ?, freeze_auth = ?, mutable = ?, meta_at = ? WHERE mint = ?`,
-        a.name ?? null, a.symbol ?? null, a.image ?? null, a.decimals ?? 6, a.supply ?? null, a.updateAuthority ?? null, a.mintAuthority ?? null, a.freezeAuthority ?? null, a.mutable ? 1 : 0, now(), mint);
+        a.name ?? null, a.symbol ?? null, a.image ?? null, a.uri ?? null, a.decimals ?? 6, a.supply ?? null, a.updateAuthority ?? null, a.mintAuthority ?? null, a.freezeAuthority ?? null, a.mutable ? 1 : 0, now(), mint);
       this.coins.delete(mint);
     }
   }
@@ -405,6 +405,15 @@ export class Indexer extends DurableObject {
       makers, curvePct, spark: l.spark ? [...l.spark, l.price].map((p) => p * k * usd) : [], completedAt: c.complete ? c.completed_at || null : undefined,
       _rules: rs, _lastT: l.lastT || 0, _buyVol: buyVol, _sellVol: sellVol, _counts: counts,
     };
+  }
+
+  // Coins first seen before uri was stored get it from Helius once, on the first request.
+  async metaUri(mint) {
+    const c = this.ensureCoinRead(mint);
+    if (!c || c.uri) return c?.uri || null;
+    const uri = (await assetsBatch(this.env, [mint]).catch(() => new Map())).get(mint)?.uri;
+    if (uri) { this.sql.exec("UPDATE coins SET uri = ? WHERE mint = ?", uri, mint); this.coins.delete(mint); }
+    return uri || null;
   }
 
   imageUrl(mint) {

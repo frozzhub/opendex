@@ -37,6 +37,7 @@ export async function assetsBatch(env, mints) {
         name: a.content?.metadata?.name ?? "",
         symbol: a.content?.metadata?.symbol ?? ti.symbol ?? "",
         image: a.content?.links?.image ?? null,
+        uri: a.content?.json_uri || null,
         decimals: ti.decimals ?? null,
         supply: ti.supply != null ? Number(ti.supply) : null,
         updateAuthority: a.authorities?.find((x) => x.scopes?.includes("full"))?.address ?? a.authorities?.[0]?.address ?? null,
@@ -85,6 +86,12 @@ export async function solUsd() {
 const URI_MAX = 64 * 1024;
 /** Fetch a metadata JSON and return its image string, or null. Never throws. */
 export async function uriImage(uri) {
+  const img = (await uriJson(uri))?.image;
+  return typeof img === "string" ? img : null;
+}
+
+/** The token's off-chain metadata JSON, or null. Size-capped, 5 s timeout, http(s) only. */
+export async function uriJson(uri) {
   try {
     const u = new URL(uri);
     if (u.protocol !== "https:" && u.protocol !== "http:") return null;
@@ -103,8 +110,8 @@ export async function uriImage(uri) {
       parts.push(value);
     }
     const text = new TextDecoder().decode(await new Blob(parts).arrayBuffer());
-    const img = JSON.parse(text)?.image;
-    return typeof img === "string" ? img : null;
+    const j = JSON.parse(text);
+    return j && typeof j === "object" ? j : null;
   } catch {
     return null;
   }
