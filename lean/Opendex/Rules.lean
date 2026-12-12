@@ -7,6 +7,7 @@ def BUYS_MIN : Nat := 5
 def TRADES_CAP : Nat := 2000
 def CLOCK_SKEW : Nat := 60
 def MAX_AGE : Nat := 600
+def HOLDER_BPS : Nat := 10
 
 def shared : List String := ["TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"]
 
@@ -42,6 +43,13 @@ def sortRank (l : List (Nat × String)) : List (Nat × String) :=
 
 def canEdit (signer : String) (authorities : List String) : Bool :=
   !(signer == "") && !(shared.contains signer) && authorities.contains signer
+
+/-- supply > 0 and balance ≥ HOLDER_BPS / 10000 of supply, multiplied out so there's no division. -/
+def holderOk (balance supply : Nat) : Bool :=
+  decide (supply > 0) && decide (balance * 10000 ≥ supply * HOLDER_BPS)
+
+def mayEdit (signer : String) (authorities : List String) (balance supply : Nat) : Bool :=
+  !(signer == "") && !(shared.contains signer) && (authorities.contains signer || holderOk balance supply)
 
 /-- issued > prev, issued ≤ now + CLOCK_SKEW, issued + MAX_AGE ≥ now. Nat, no subtraction. -/
 def newer (issued prev now : Nat) : Bool :=

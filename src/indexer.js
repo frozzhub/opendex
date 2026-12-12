@@ -8,7 +8,7 @@ import { rpc, rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, metaJson
 import { verifyProfile } from "./profile.js";
 import { RANGES, FLAGS } from "../public/js/filterspec.js";
 import { bondingCurve, canonicalPool } from "./pda.js";
-import { listed, trendScore, compareRank, suspectSelf, tickerOwners, tickerKey, churnShare, earlyHold } from "./rules.js";
+import { listed, trendScore, compareRank, suspectSelf, tickerOwners, tickerKey, churnShare, earlyHold, mayEdit, HOLDER_BPS, SHARED_AUTHORITIES } from "./rules.js";
 
 const DAY = 86400;
 const TICK_MS = 5000;
@@ -750,16 +750,43 @@ export class Indexer extends DurableObject {
     }
     const roles = [["creator", c.creator], ["creator", c.orig_creator], ["updateAuthority", c.update_auth], ["mintAuthority", c.mint_auth]].filter(([, a]) => a);
     const prev = this.sql.exec("SELECT issued FROM profiles WHERE mint = ?", mint).toArray()[0]?.issued || 0;
-    const r = await verifyProfile(body, roles.map(([, a]) => a), prev, now());
+    // not an authority: it may still sign as a holder of 0.1%+, read on chain now (2 RPC calls, only for a valid signature)
+    let holding;
+    if (!roles.some(([, a]) => a === body.signer)) {
+      try { holding = await this.holding(mint, body.signer); } catch { return { status: 502, error: "We couldn't read this wallet's balance just now. Try again in a minute." }; }
+    }
+    const r = await verifyProfile(body, roles.map(([, a]) => a), prev, now(), holding);
     if (!r.ok) return { status: r.status, error: r.error };
     // Another save may have landed while we awaited; re-check against the stored one, with no await before the write.
     const latest = this.sql.exec("SELECT issued FROM profiles WHERE mint = ?", mint).toArray()[0]?.issued || 0;
     if (!(r.profile.issued > latest)) return { status: 403, error: "A newer update for this coin is already saved." };
-    const profile = { ...r.profile, role: roles.find(([, a]) => a === r.profile.signer)[0] };
+    const role = roles.find(([, a]) => a === r.profile.signer)?.[0];
+    const profile = { ...r.profile, role: role || "holder", ...(role ? {} : { holdingPct: pctOf(holding) }) };
     this.sql.exec("INSERT INTO profiles (mint, json, banner, issued) VALUES (?, ?, ?, ?) ON CONFLICT(mint) DO UPDATE SET json = excluded.json, banner = excluded.banner, issued = excluded.issued",
       mint, JSON.stringify(profile), r.bannerBytes || null, profile.issued);
     this.profileSet?.add(mint);
     return { status: 200, profile };
+  }
+
+  /** A wallet's balance of a coin and the coin's supply, raw units as BigInts, from the chain. Token-2022 included. */
+  async holding(mint, wallet) {
+    const [accts, sup] = await Promise.all([
+      rpc(this.env, "getTokenAccountsByOwner", [wallet, { mint }, { encoding: "jsonParsed" }]),
+      rpc(this.env, "getTokenSupply", [mint]),
+    ]);
+    if (!sup?.value?.amount) throw new Error("no supply");
+    const balance = (accts?.value || []).reduce((n, a) => n + BigInt(a.account?.data?.parsed?.info?.tokenAmount?.amount || "0"), 0n);
+    return { balance, supply: BigInt(sup.value.amount) };
+  }
+
+  /** For the list page: can this wallet sign this coin's profile, and as what. */
+  async signer(mint, wallet) {
+    const c = this.ensureCoinRead(mint);
+    if (!c) return null;
+    const role = [["creator", c.creator], ["creator", c.orig_creator], ["updateAuthority", c.update_auth], ["mintAuthority", c.mint_auth]].find(([, a]) => a && a === wallet)?.[0];
+    if (role && !SHARED_AUTHORITIES.has(wallet)) return { role, canSign: true };
+    const h = await this.holding(mint, wallet);
+    return { role: "holder", holdingPct: pctOf(h), needPct: HOLDER_BPS / 100, canSign: mayEdit(wallet, [], h.balance, h.supply) };
   }
 
   // Cron pokes this so a fresh deploy starts streaming within a minute.
@@ -782,6 +809,8 @@ const FLAG_OK = {
   social: (r) => !!(r.links && (r.links.x || r.links.telegram || r.links.website)), x: (r) => !!r.links?.x, tg: (r) => !!r.links?.telegram, web: (r) => !!r.links?.website,
   original: (r) => r.originalLinks === true && !!(r.links.x || r.links.telegram || r.links.website),
 };
+
+const pctOf = (h) => (h && h.supply > 0n ? Number((h.balance * 1_000_000n) / h.supply) / 10_000 : 0); // %, 4 decimals
 
 function strip(s) {
   return Object.fromEntries(Object.entries(s).filter(([k, v]) => k[0] !== "_" && v !== undefined));

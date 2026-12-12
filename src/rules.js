@@ -7,6 +7,7 @@ export const BUYS_MIN = 5; // buys in the last hour
 export const TRADES_CAP = 2000; // trades past this add nothing, so bot spam can't buy rank
 export const CLOCK_SKEW = 60; // seconds a signed update may be ahead of our clock
 export const MAX_AGE = 600; // seconds a signed update stays valid
+export const HOLDER_BPS = 10; // a wallet holding 0.1% of supply (10 basis points) may sign a profile (owner's rule, 2026-12-12)
 
 // Authorities shared by every coin of a launchpad. Holding one says nothing about a single coin, so it never edits a profile.
 export const SHARED_AUTHORITIES = new Set([
@@ -41,6 +42,17 @@ export function compareRank(a, b) {
 export function canEdit(signer, authorities) {
   if (!signer || SHARED_AUTHORITIES.has(signer)) return false;
   return authorities.includes(signer);
+}
+
+/** balance and supply as raw-unit BigInts (pump supplies are 1e15 raw, past what a float holds exactly). */
+export function holderOk(balance, supply) {
+  return supply > 0n && balance * 10000n >= supply * BigInt(HOLDER_BPS);
+}
+
+/** Who may sign a profile: one of the coin's authorities, or a wallet holding at least HOLDER_BPS of supply. Never a shared authority. */
+export function mayEdit(signer, authorities, balance = 0n, supply = 0n) {
+  if (!signer || SHARED_AUTHORITIES.has(signer)) return false;
+  return authorities.includes(signer) || holderOk(balance, supply);
 }
 
 /** A signed update is taken only if it is newer than the stored one and was signed in the last MAX_AGE seconds. prevIssued = 0 when none. */

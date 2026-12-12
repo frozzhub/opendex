@@ -1,5 +1,5 @@
 // Profile validation and signature checks. Pure apart from crypto.subtle.
-import { canEdit, newer } from "./rules.js";
+import { mayEdit, newer } from "./rules.js";
 
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const MAP = new Map([...ALPHABET].map((c, i) => [c, BigInt(i)]));
@@ -104,7 +104,8 @@ function b64(s) {
 
 const bad = (error, status = 400) => ({ ok: false, status, error });
 
-export async function verifyProfile(body, authorities, prevIssued, now) {
+/** holding = the signer's { balance, supply } in raw units as BigInts, read on chain; omit for authorities-only. */
+export async function verifyProfile(body, authorities, prevIssued, now, holding = { balance: 0n, supply: 0n }) {
   if (!body || typeof body !== "object") return bad("body must be a JSON object");
   const { mint, signer, issued, fields, banner, signature } = body;
   if (!key32(mint)) return bad("mint is not a valid address");
@@ -130,7 +131,7 @@ export async function verifyProfile(body, authorities, prevIssued, now) {
     good = await crypto.subtle.verify({ name: "Ed25519" }, k, sig, new TextEncoder().encode(message));
   } catch { good = false; }
   if (!good) return bad("signature does not match this update");
-  if (!canEdit(signer, authorities)) return bad("this wallet is not an authority of this coin", 403);
+  if (!mayEdit(signer, authorities, holding.balance, holding.supply)) return bad("this wallet is not an authority of this coin and holds less than 0.1% of its supply", 403);
   if (!newer(issued, prevIssued, now)) return bad("this update is stale, replayed or from the future; sign a fresh one", 403);
   return {
     ok: true,

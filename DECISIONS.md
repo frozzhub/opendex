@@ -9,3 +9,4 @@
 - **2026-12-07 UI:** rebuilt to DexScreener's layout and behaviour (owner asked to copy it), own name/logo/accent kept.
 - **2026-12-08 Chart legend:** the open/high/low/close line on the coin chart shows only while the pointer is on the chart, so it never repeats the price at rest. Owner chose to keep it hover-only.
 - **2026-12-12 Top-10 holder rule:** hide any coin whose 10 biggest holders own more than 40% of the supply (curve and pool not counted). Owner set this for Trending; it joins the fake-coin rules, so it applies to every list and "Show likely fakes" brings them back.
+- **2026-12-12 Holder profiles:** any wallet holding at least 0.1% of a coin's supply may sign its profile, as well as the coin's authorities. Balance read on chain when the profile is sent. The newest valid signature wins. Owner's call.

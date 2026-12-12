@@ -65,6 +65,9 @@ function addCmp(a, b, ma, mb) {
 function addEdit(signer, a) {
   add(`edit ${signer === "" ? "-" : signer} ${a.length ? a.join(",") : "-"}`, R.canEdit(signer, a) ? "1" : "0");
 }
+function addMay(signer, a, bal, sup) {
+  add(`mayedit ${signer === "" ? "-" : signer} ${a.length ? a.join(",") : "-"} ${bal} ${sup}`, R.mayEdit(signer, a, BigInt(bal), BigInt(sup)) ? "1" : "0");
+}
 function addNewer(i, p, n) {
   if (i < 0 || p < 0 || n < 0) return;
   add(`newer ${i} ${p} ${n}`, R.newer(i, p, n) ? "1" : "0");
@@ -102,6 +105,14 @@ addCmp({ ...e, liq: 0 }, { ...e, buys1h: 0 }, "b", "a"); // both unlisted: score
 // authorities
 addEdit("", ["a"]); addEdit("", []); addEdit(SH, [SH]); addEdit(SH, [SH, "x"]);
 addEdit("x", ["x", SH]); addEdit("x", []); addEdit("x", ["y", "x"]); addEdit("x", ["xx"]);
+
+// holders: ±1 around exactly 0.1% of pump's 1e15 raw supply (past float precision), zero supply, shared and empty signers
+for (const sup of [0, 1, 999, 1000, 1001, 1e15, 999_999_999_999_999, 18_446_744_073_709_551_615n])
+  for (const d of [-1n, 0n, 1n]) {
+    const need = (BigInt(sup) * BigInt(R.HOLDER_BPS) + 9999n) / 10000n; // smallest balance that passes
+    const bal = need + d < 0n ? 0n : need + d;
+    addMay("x", [], bal, sup); addMay("x", ["y"], bal, sup); addMay(SH, [SH], bal, sup); addMay("", [], bal, sup); addMay("x", ["x"], 0, sup);
+  }
 
 // signed-update window, ±1 around each edge
 for (const now of [0, 1, 59, 60, 61, 599, 600, 601, 1_000_000, 1_700_000_000])

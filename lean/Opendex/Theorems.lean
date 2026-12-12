@@ -179,6 +179,25 @@ theorem canEdit_complete (signer : String) (auths : List String)
   simp [canEdit]
   exact ⟨⟨h.2.2, h.2.1⟩, h.1⟩
 
+/-- A profile signer is never empty or shared, and is an authority or holds at least 0.1% of supply. -/
+theorem mayEdit_sound (signer : String) (auths : List String) (bal sup : Nat) (h : mayEdit signer auths bal sup = true) :
+    signer ≠ "" ∧ signer ∉ shared ∧ (signer ∈ auths ∨ (sup > 0 ∧ bal * 10000 ≥ sup * HOLDER_BPS)) := by
+  simp [mayEdit, holderOk] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+theorem mayEdit_complete (signer : String) (auths : List String) (bal sup : Nat)
+    (h : signer ≠ "" ∧ signer ∉ shared ∧ (signer ∈ auths ∨ (sup > 0 ∧ bal * 10000 ≥ sup * HOLDER_BPS))) :
+    mayEdit signer auths bal sup = true := by
+  simp [mayEdit, holderOk]
+  exact ⟨⟨h.1, h.2.1⟩, h.2.2⟩
+
+/-- An authority keeps the right it had: holding tokens is an extra way in, never a requirement. -/
+theorem canEdit_mayEdit (signer : String) (auths : List String) (bal sup : Nat) (h : canEdit signer auths = true) :
+    mayEdit signer auths bal sup = true := by
+  simp [canEdit] at h
+  simp [mayEdit]
+  exact ⟨⟨h.1.1, h.1.2⟩, Or.inl h.2⟩
+
 /-! 8-9. Signed updates -/
 theorem newer_gt {i p now : Nat} (h : newer i p now = true) : p < i := by
   simp [newer] at h; omega

@@ -7,7 +7,35 @@ import { makeIndexer, PUMP, PUMPSWAP, WSOL, frame, data, note, addr, wallet, sig
 const nowS = () => Math.floor(Date.now() / 1000);
 const MINT = addr(21);
 const pumpTrade = (v) => data("TradeEvent", { mint: MINT, sol: 1e9, tokens: 1e12, isBuy: 1, user: addr(30), ts: nowS(), vSol: 30e9, vTok: 1e15, rSol: 30e9, quote: WSOL, ...v });
-const dasEmpty = () => mockFetch((_u, _i, b) => (b?.method === "getAssetBatch" ? { result: [] } : { result: null }));
+const SUPPLY = "1000000000000000";
+// DAS knows nothing; balance reads say: supply 1e15 raw, and each wallet in bal holds that much (others none)
+const dasEmpty = (bal = {}) => mockFetch((_u, _i, b) => (b?.method === "getAssetBatch" ? { result: [] }
+  : b?.method === "getTokenSupply" ? { result: { value: { amount: SUPPLY, decimals: 6 } } }
+  : b?.method === "getTokenAccountsByOwner" ? { result: { value: bal[b.params[0]] ? [{ account: { data: { parsed: { info: { tokenAmount: { amount: bal[b.params[0]] } } } } } }] : [] } }
+  : { result: null }));
+
+test("a wallet holding 0.1% of supply may sign a profile, one token less may not; the profile says holder and the share", async () => {
+  const fan = await wallet(), short = await wallet(), owner = await wallet();
+  const f = dasEmpty({ [fan.addr]: "1000000000000", [short.addr]: "999999999999" }); // exactly 0.1%, and 1 raw unit under
+  try {
+    const { ix } = await makeIndexer();
+    ix.ingest(note(frame(PUMP, data("CreateEvent", { name: "x", symbol: "X", uri: "", mint: MINT, curve: addr(80), user: owner.addr, creator: owner.addr, ts: nowS() }))));
+    ix.ingest(note(frame(PUMP, pumpTrade({ creator: owner.addr }))));
+    const no = await ix.saveProfile(await signProfile(short, MINT, nowS(), { description: "almost" }));
+    assert.equal(no.status, 403);
+    assert.match(no.error, /0\.1%/);
+    const ok = await ix.saveProfile(await signProfile(fan, MINT, nowS(), { description: "community" }));
+    assert.equal(ok.status, 200, ok.error);
+    assert.equal(ok.profile.role, "holder");
+    assert.equal(ok.profile.holdingPct, 0.1);
+    assert.deepEqual(await ix.signer(MINT, short.addr), { role: "holder", holdingPct: 0.0999, needPct: 0.1, canSign: false });
+    assert.equal((await ix.signer(MINT, owner.addr)).role, "creator", "the creator needs no balance");
+    const own = await ix.saveProfile(await signProfile(owner, MINT, nowS() + 1, { description: "dev" }));
+    assert.equal(own.status, 200);
+    assert.equal(own.profile.role, "creator");
+    assert.equal(own.profile.holdingPct, undefined);
+  } finally { f.restore(); }
+});
 
 test("review harness sanity: a pump trade shows up in summary (passes)", async () => {
   const { ix } = await makeIndexer();

@@ -78,7 +78,12 @@
     <p>The screener says how many coins it hid. <b>Show likely fakes</b> in Filters brings them back, dimmed and marked. A coin's own page always loads and lists the rule it tripped. Search shows them too, after the others. These rules sit apart from the Trending score and its proofs below: they decide what is shown, never the order.</p>
 
     <h2 id="profiles">Who can edit a coin's profile</h2>
-    <p>A profile is a description, up to four links and a banner. Only the coin's own authorities can sign one: its <b>creator</b> as pump.fun recorded it (and its original creator, if that changed), its <b>update authority</b> and its <b>mint authority</b>. On current pump.fun coins the update and mint authorities are empty, so in practice <b>only the creator can</b>.</p>
+    <p>A profile is a description, up to four links and a banner. Two kinds of wallet can sign one:</p>
+    <ul>
+      <li>The coin's own authorities: its <b>creator</b> as pump.fun recorded it (and its original creator, if that changed), its <b>update authority</b> and its <b>mint authority</b>. On current pump.fun coins the last two are empty.</li>
+      <li>Any wallet holding at least <b>0.1%</b> of the coin's supply. opendex reads the balance on chain when the profile is sent, and the profile is marked "Signed by a holder" with the share it held. So a community can set up a coin its creator left.</li>
+    </ul>
+    <p>The newest valid signature wins, whoever sent it. Every version is signed, so anyone can see who set the current one.</p>
     <p>pump.fun's shared update authority, <code>TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM</code>, holds that role for many coins at once, so it says nothing about any one of them. It can never sign a profile.</p>
     <p>The creator signs this text with their wallet. Signing a message costs nothing and can't move coins.</p>
     <pre class="code">opendex profile v1
@@ -102,7 +107,7 @@ banner: &lt;SHA-256 of the banner, or none&gt;</pre>
       <li>More volume or more trades never lowers a score.<code>score_mono_vol, score_mono_trades</code></li>
       <li>Past 2,000 trades, more trades change nothing. A score is at most √volume × 2,000, so one big trade can't buy rank.<code>trades_cap, score_le_cap</code></li>
       <li>The rank order is a strict total order, and sorting a list gives exactly one result.<code>rank_total, before_trans, rank_deterministic, sortRank_perm</code></li>
-      <li>A wallet can edit a profile exactly when it is one of the coin's authorities and not a shared one.<code>canEdit_sound, canEdit_complete</code></li>
+      <li>A wallet can edit a profile exactly when it isn't a shared authority and either is one of the coin's authorities or holds at least 0.1% of the supply. Authorities never need a balance.<code>mayEdit_sound, mayEdit_complete, canEdit_mayEdit</code></li>
       <li>The same update can't be taken twice, taken updates only move forward in time, and anything dated more than 10 minutes ago is refused.<code>no_replay, chain_increasing, stale_rejected</code></li>
       <li>The square root is the exact whole-number square root, and never decreases.<code>isqrt_spec, isqrt_mono</code></li>
     </ul>

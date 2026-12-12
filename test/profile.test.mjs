@@ -49,6 +49,16 @@ test("valid signature from a non-authority is 403", async () => {
   assert.equal(r.ok, false); assert.equal(r.status, 403);
 });
 
+test("a holder of 0.1% of supply can sign; one raw unit less can't; supply 0 never", async () => {
+  const w = await wallet();
+  const body = await sign(w);
+  const at = (balance, supply) => verifyProfile(body, [], 0, NOW, { balance, supply });
+  assert.equal((await at(10n ** 12n, 10n ** 15n)).ok, true);
+  assert.equal((await at(10n ** 12n - 1n, 10n ** 15n)).status, 403);
+  assert.equal((await at(5n, 0n)).status, 403);
+  assert.equal((await verifyProfile(body, [], 0, NOW)).status, 403, "no holding passed: authorities only");
+});
+
 test("the shared pump authority can never edit", async () => {
   const w = await wallet();
   const shared = [...SHARED_AUTHORITIES][0];

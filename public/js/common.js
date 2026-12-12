@@ -433,7 +433,9 @@ export async function ed25519Verify(signerB58, sigBytes, message) {
   try { return await crypto.subtle.verify({ name: "Ed25519" }, key, sigBytes, new TextEncoder().encode(message)); }
   catch { return false; }
 }
-export const ROLE = { creator: "creator", updateAuthority: "update authority", mintAuthority: "mint authority" };
+export const ROLE = { creator: "creator", updateAuthority: "update authority", mintAuthority: "mint authority", holder: "holder" };
+/** "Signed by the creator", "Signed by a holder" */
+export const signedBy = (role) => (role === "holder" ? "Signed by a holder" : `Signed by the ${ROLE[role] || "authority"}`);
 const LINKS = [["website", "Website", () => icon("globe", 14)], ["x", "X", () => brand("x", 13)], ["telegram", "Telegram", () => brand("telegram", 14)], ["discord", "Discord", () => brand("discord", 14)]];
 
 /** The profile part of the coin's info panel, also drawn live on /list as the preview. bannerSrc is a URL or null. */

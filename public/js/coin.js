@@ -3,7 +3,7 @@
 // window's height and the pane and the panel scroll inside themselves. Each number is shown in one place only. Every
 // figure comes from /api/coin, /candles, /trades, /traders, /holders, /meta and /health.
 import { api, $, $$, el, avatar, ring, price, usd, count, pct, amount, sol, when, ago, age, every, icon, brand, solMark, short, symbolOf, nameOf, onCurve,
-  serverNow, WINS, WIN_LABEL, WIN_SEC, copyBtn, copyText, starBtn, ROLE, fieldsHash, sha256Hex, b64decode, ed25519Verify } from "./common.js";
+  serverNow, WINS, WIN_LABEL, WIN_SEC, copyBtn, copyText, starBtn, ROLE, signedBy, fieldsHash, sha256Hex, b64decode, ed25519Verify } from "./common.js";
 import { candleChart, RES } from "./chart.js";
 
 const solscan = (kind, id) => `https://solscan.io/${kind}/${id}`;
@@ -463,7 +463,7 @@ function draw(root, mint, first, signal) {
 
   function paintLinks() {
     const list = profile ? ["website", "x", "telegram", "discord"].filter((k) => profile.fields?.[k]).map((k) => ({ kind: k, url: profile.fields[k] })) : meta?.links || [];
-    const whose = profile ? `Signed by the coin's ${ROLE[profile.role] || "authority"}.` : "Set by the creator in the coin's metadata. opendex hasn't checked it.";
+    const whose = profile ? (profile.role === "holder" ? "Signed by a holder of this coin." : `Signed by the coin's ${ROLE[profile.role] || "authority"}.`) : "Set by the creator in the coin's metadata. opendex hasn't checked it.";
     linksEl.replaceChildren(...list.filter((l) => LINK[l.kind]).map(({ kind, url }) => {
       const [name, ico] = LINK[kind], where = url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
       return el("a", { class: "icon-btn", href: url, target: "_blank", rel: "noopener noreferrer nofollow", "aria-label": `${name}: ${where}`, title: `${name}: ${where}\n${whose}`, html: ico() });
@@ -482,7 +482,7 @@ function draw(root, mint, first, signal) {
       const banner = profile.bannerSha256 ? el("img", { class: "i-banner", src: `/api/profile/${mint}/banner?v=${profile.bannerSha256.slice(0, 12)}`, alt: "", width: 600, height: 200 }) : null;
       banner?.addEventListener("error", () => bannerFromApi(banner, mint), { once: true }); // sample data serves banners from memory, not a URL
       aboutSec.replaceChildren(el("h2", { class: "i-h", text: "About" }), banner, f.description ? el("p", { class: "i-desc", text: f.description }) : null,
-        el("button", { class: "signed", type: "button", onclick: () => verify(coin, profile), html: icon("badge", 15) + `Signed by the ${ROLE[profile.role] || "authority"}` }));
+        el("button", { class: "signed", type: "button", onclick: () => verify(coin, profile), html: icon("badge", 15) + signedBy(profile.role) }));
       aboutSec.hidden = false;
     } else if (meta && (meta.description || meta.links.length)) {
       aboutSec.replaceChildren(el("h2", { class: "i-h", text: "About" }), meta.description ? el("p", { class: "i-desc", text: meta.description }) : null,
@@ -578,19 +578,19 @@ async function bannerFromApi(img, mint) {
 
 // ---------- "Signed by the creator": the signed text, and every check run again in this browser ----------
 async function verify(coin, p) {
-  const role = ROLE[p.role] || "authority";
+  const role = ROLE[p.role] || "authority", holder = p.role === "holder";
   const items = [
     ["names", "The text names this coin and this signer."],
     ["fields", "The description and links hash to the fields line."],
     ["banner", p.bannerSha256 ? "The banner hashes to the banner line." : "No banner: the text says none."],
     ["sig", "The Ed25519 signature is valid for the signer's public key."],
-    ["role", `The signer is this coin's ${role}.`],
+    ["role", holder ? "The signer held 0.1% of the supply when it signed." : `The signer is this coin's ${role}.`],
   ].map(([k, text]) => [k, el("li", { class: "wait", html: icon("circle", 16) }, el("span", { text }))]);
   const kv = (v, what) => el("div", { class: "kv" }, el("code", { text: v }), copyBtn(v, "Copy " + what, "icon-btn", 15));
   const close = el("button", { class: "icon-btn", type: "button", "aria-label": "Close", html: icon("x", 18) });
   const dlg = el("dialog", { class: "dlg", "aria-labelledby": "vt" }, el("div", { class: "in", tabindex: "-1", autofocus: true },
-    el("header", {}, el("h2", { id: "vt", text: `Signed by the ${role}` }), close),
-    el("p", { text: `The coin's ${role} signed this exact text with their wallet. Only that wallet can make this signature, and anyone can check it.` }),
+    el("header", {}, el("h2", { id: "vt", text: signedBy(p.role) }), close),
+    el("p", { text: (holder ? `A wallet holding ${p.holdingPct}% of the coin's supply` : `The coin's ${role}`) + " signed this exact text with their wallet. Only that wallet can make this signature, and anyone can check it." }),
     el("pre", { text: p.message }),
     el("h3", { text: "Signer" }), kv(p.signer, "signer address"),
     el("h3", { text: "Signature, base64" }), kv(p.signature, "signature"),
@@ -627,6 +627,7 @@ async function verify(coin, p) {
   try { sigBytes = b64decode(p.signature); } catch { /* reported below */ }
   const good = sigBytes ? await ed25519Verify(p.signer, sigBytes, p.message) : false;
   mark("sig", good, good === null ? "This browser can't check Ed25519. Use the steps below." : good ? "The Ed25519 signature is valid for the signer's public key." : "The signature does not match this text and signer.");
+  if (holder) return mark("role", null, `opendex read on chain that the signer held ${p.holdingPct}% of the supply when it signed (0.1% is needed). A past balance can't be read again from here.`);
   const auth = [coin.creator, coin.origCreator, coin.updateAuthority, coin.mintAuthority].filter(Boolean);
   mark("role", auth.includes(p.signer), auth.includes(p.signer) ? `The signer is this coin's ${role}.` : "The signer isn't one of this coin's authorities.");
 }

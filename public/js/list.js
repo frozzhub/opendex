@@ -1,6 +1,6 @@
 // Free listing: paste a mint, connect the creator's wallet, write the profile, sign the canonical message, publish.
 // The message and hashes match docs/API.md and src/profile.js exactly; the server checks everything again.
-import { api, $, el, avatar, usd, age, short, isMint, symbolOf, nameOf, serverNow, icon, profileBlock, ROLE,
+import { api, $, el, avatar, usd, age, short, isMint, symbolOf, nameOf, serverNow, icon, profileBlock, signedBy,
   FIELD_KEYS, fieldsHash, profileMessage, sha256Hex, b64encode, ed25519Verify } from "./common.js";
 import { initShell } from "./shell.js";
 
@@ -13,7 +13,7 @@ const HOSTS = { x: ["x.com", "twitter.com"], telegram: ["t.me"], discord: ["disc
 const mintIn = $("#mint"), coinBox = $("#coinBox"), mintMsg = $("#mintMsg");
 const walletsEl = $("#wallets"), meEl = $("#me"), walletMsg = $("#walletMsg");
 const signBtn = $("#signBtn"), signWhy = $("#signWhy"), result = $("#result"), pv = $("#pv");
-const state = { coin: null, authorities: [], prefilled: null, wallet: null, provider: null, banner: null, bannerUrl: null, busy: false };
+const state = { coin: null, authorities: [], holder: null, prefilled: null, wallet: null, provider: null, banner: null, bannerUrl: null, busy: false };
 
 /** A status line under a step: a red alert for what blocks you, a check for what's fine, plain for progress. */
 const say = (n, text, kind = "") => {
@@ -25,7 +25,9 @@ const step = (id, on) => { $(id).classList.toggle("off", !on); $(id).inert = !on
 const done = (id, on) => $(id).classList.toggle("done", on);
 /** The role a wallet signs as, in the coin page's words. The server labels creator and original creator both "creator". */
 const roleOf = (a, c = state.coin) => (a === c.creator || a === c.origCreator ? "creator" : a === c.updateAuthority ? "update authority" : "mint authority");
-const can = () => !!state.coin && !!state.wallet && state.authorities.includes(state.wallet);
+const isAuth = () => !!state.coin && !!state.wallet && state.authorities.includes(state.wallet);
+// a wallet that isn't an authority may sign if it holds 0.1% of supply (server: src/rules.js mayEdit); holder = /api/signer's answer for this coin and wallet
+const can = () => isAuth() || (!!state.holder?.canSign && state.holder.mint === state.coin?.mint && state.holder.wallet === state.wallet);
 
 // ---------- 1. the coin ----------
 let lookup = 0;
@@ -63,8 +65,8 @@ async function loadCoin() {
     !state.authorities.length
       ? el("p", { class: "signers", text: "No wallet can sign for this coin yet: opendex doesn't know its creator." })
       : state.authorities.length === 1 && word(state.authorities[0]) === "creator"
-        ? el("p", { class: "signers" }, "Only the coin's creator can sign: ", code(state.authorities[0]), ".")
-        : el("p", { class: "signers" }, "These wallets can sign: ", state.authorities.flatMap((a, i) => [i ? ", " : "", word(a) + " ", code(a)]), "."),
+        ? el("p", { class: "signers" }, "The creator can sign, ", code(state.authorities[0]), ", or any wallet holding 0.1% of the supply.")
+        : el("p", { class: "signers" }, "These wallets can sign: ", state.authorities.flatMap((a, i) => [i ? ", " : "", word(a) + " ", code(a)]), ", or any wallet holding 0.1% of the supply."),
     d.profile ? el("p", { class: "signers muted", text: `It has a profile, signed ${age(serverNow() - d.profile.issued)} ago and filled in below. Signing again replaces it.` }) : null].filter(Boolean));
   coinBox.hidden = false;
   $("#preview").hidden = false;
@@ -158,18 +160,32 @@ function disconnect() {
   refresh();
 }
 
-function checkWallet() {
+let holderAsk = 0;
+async function checkWallet() {
   drawWallets();
   if (!state.wallet) return;
   meEl.replaceChildren(el("span", {}, "Connected ", el("code", { title: state.wallet, text: short(state.wallet, 6) })),
     el("button", { class: "btn ghost sm", type: "button", onclick: disconnect, text: "Disconnect" }));
   meEl.hidden = false;
   if (!state.coin) return say(walletMsg, "");
+  done("#s2", isAuth());
+  if (isAuth()) return say(walletMsg, `This wallet is the coin's ${roleOf(state.wallet)}, so it can sign.`, "ok");
+  // not an authority: ask how much of the coin it holds
+  const c = state.coin, w = state.wallet, my = ++holderAsk;
+  say(walletMsg, `Checking this wallet's ${symbolOf(c)} balance…`);
+  let h;
+  try { h = await api(`/api/signer/${c.mint}?wallet=${w}`); } catch (e) {
+    if (my === holderAsk) say(walletMsg, e.message || "Couldn't read this wallet's balance. Try again in a minute.", "bad");
+    return;
+  }
+  if (my !== holderAsk || state.coin !== c || state.wallet !== w) return;
+  state.holder = { ...h, mint: c.mint, wallet: w };
   done("#s2", can());
-  if (can()) return say(walletMsg, `This wallet is the coin's ${roleOf(state.wallet)}, so it can sign.`, "ok");
-  say(walletMsg, state.authorities.length === 1
-    ? ["This wallet can't sign for ", symbolOf(state.coin), ". Switch to the creator's wallet, ", el("code", { text: short(state.authorities[0], 6) }), ", in your wallet app."]
-    : state.authorities.length ? `This wallet can't sign for ${symbolOf(state.coin)}. Switch to one of the wallets listed above.` : "No wallet can sign for this coin yet.", "bad");
+  refresh();
+  const held = `This wallet holds ${h.holdingPct}% of ${symbolOf(c)}'s supply`;
+  if (h.canSign) return say(walletMsg, held + ", so it can sign as a holder.", "ok");
+  say(walletMsg, [held + `. Holders need ${h.needPct}% to sign`, state.authorities.length ? ", or switch to the creator's wallet, " : ".",
+    state.authorities.length ? el("code", { text: short(state.authorities[0], 6) }) : "", state.authorities.length ? "." : ""], "bad");
 }
 
 // ---------- 3. the fields ----------
@@ -263,14 +279,14 @@ drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove
 function refresh() {
   const c = state.coin;
   if (c) {
-    const sym = symbolOf(c), role = can() ? roleOf(state.wallet) : "creator";
+    const sym = symbolOf(c), role = isAuth() ? `Signed by the ${roleOf(state.wallet)}` : signedBy(can() ? "holder" : "creator");
     pv.replaceChildren(...[
       el("div", { class: "pv-head" }, avatar(c), el("b", { text: sym }), nameOf(c) ? el("span", { text: nameOf(c) }) : null),
       state.bannerUrl ? null : el("div", { class: "ghost-b", text: "Banner, 3:1" }),
-      profileBlock(fields(), state.bannerUrl, el("span", { class: "signed", html: icon("badge", 15) + `Signed by the ${role}` }))].filter(Boolean));
+      profileBlock(fields(), state.bannerUrl, el("span", { class: "signed", html: icon("badge", 15) + role }))].filter(Boolean));
   }
   const valid = validate(false);
-  const why = state.busy ? "" : !c ? "Paste a coin address first." : !state.wallet ? "Connect the creator's wallet first." : !can() ? "This wallet can't sign for this coin." : !valid ? "Fix the fields marked above." : "";
+  const why = state.busy ? "" : !c ? "Paste a coin address first." : !state.wallet ? "Connect your wallet first." : !can() ? "This wallet can't sign for this coin." : !valid ? "Fix the fields marked above." : "";
   signBtn.disabled = !!why || state.busy;
   signWhy.textContent = why;
   step("#s4", !!c && !!state.wallet);
@@ -281,7 +297,7 @@ const rejected = (e) => e?.code === 4001 || /reject|cancel|denied|declin/i.test(
 const mine = (text) => Object.assign(new Error(text), { local: true });
 function explain(e) {
   const m = e.message || "";
-  if (e.status === 403 && /authority/.test(m)) return "opendex refused it: this wallet isn't an authority of this coin. Sign with the creator's wallet.";
+  if (e.status === 403 && /authority/.test(m)) return "opendex refused it: this wallet isn't the creator and holds under 0.1% of the supply right now.";
   if (e.status === 403 && /stale|replayed|future/.test(m)) return "opendex refused it: the signature is more than 10 minutes old, already used, or dated ahead of its clock. Sign again.";
   if (/signature does not match/.test(m)) return "opendex refused it: the signature doesn't match what was sent. Sign again, and don't switch accounts while signing.";
   return m ? "Not published. " + m.charAt(0).toUpperCase() + m.slice(1) + (/[.!?]$/.test(m) ? "" : ".") : "Not published. Try again.";
@@ -316,7 +332,7 @@ signBtn.addEventListener("click", async () => {
     result.hidden = false;
     result.replaceChildren(el("div", { class: "done-box" },
       el("h2", { html: icon("check", 20, 2) + "Published." }),
-      el("p", { style: "margin:0" }, `It's on the coin page now, marked "Signed by ${ROLE[saved.role] || "creator"}", and in the open data with its signature. `,
+      el("p", { style: "margin:0" }, `It's on the coin page now, marked "${signedBy(saved.role)}", and in the open data with its signature. `,
         el("a", { href: `/t/${c.mint}`, text: "Open the coin page" })),
       el("pre", { class: "code", text: saved.message || message })));
   } catch (e) {

@@ -53,7 +53,7 @@ async function api(req, env, url) {
   if (req.method !== "GET") return err(405, "Method not allowed.");
 
   const mint = p[1];
-  if (p.length >= 2 && ["coin", "candles", "trades", "traders", "holders", "profile", "image", "meta"].includes(p[0]) && !MINT.test(mint)) return err(400, "That isn't a Solana address.");
+  if (p.length >= 2 && ["coin", "candles", "trades", "traders", "holders", "profile", "image", "meta", "signer"].includes(p[0]) && !MINT.test(mint)) return err(400, "That isn't a Solana address.");
   switch (p[0]) {
     case "health": return json(await ix.health(), 200, 1);
     case "coins": {
@@ -102,6 +102,13 @@ async function api(req, env, url) {
     }
     case "image": return image(mint, await ix.imageUrl(mint));
     case "meta": { const uri = await ix.metaUri(mint); return json(cleanMeta(uri ? await metaJson(uri) : null), 200, 3600); }
+    case "signer": {
+      const w = q.get("wallet") || "";
+      if (!MINT.test(w)) return err(400, "wallet must be a Solana address.");
+      if (env.RL && !(await env.RL.limit({ key: `signer:${req.headers.get("cf-connecting-ip") || "?"}` })).success) return err(429, "Too many tries. Wait a minute.");
+      try { const r = await ix.signer(mint, w); return r ? json(r, 200, 0) : err(404, "We haven't seen this coin trade yet."); }
+      catch { return err(502, "We couldn't read this wallet's balance just now. Try again in a minute."); }
+    }
     case "profiles.json": return json(await ix.profiles(), 200, 30);
   }
   return err(404, "Not found.");

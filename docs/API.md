@@ -26,13 +26,15 @@ Everything is JSON, read-only except `POST /api/profile`. No keys. Prices are in
 | `GET /api/trades/:mint` | `{ trades: [{ sig, t, side: "buy"\|"sell", sol, tokens, priceUsd, user }] }`, the last 50 since the indexer last restarted |
 | `GET /api/profile/:mint` | `Profile` or 404 |
 | `GET /api/profile/:mint/banner` | the banner image bytes |
-| `POST /api/profile` | body `{ mint, signer, issued, fields, banner?: base64, signature: base64 }`; 200 `Profile`, 400/403 `{ error }` |
+| `POST /api/profile` | body `{ mint, signer, issued, fields, banner?: base64, signature: base64 }`; 200 `Profile`, 400/403 `{ error }`. The signer must be an authority, or hold 0.1%+ of supply (read on chain when sent, 2026-12-12); 502 if that balance can't be read |
+| `GET /api/signer/:mint?wallet=` | `{ role, canSign }` for an authority, else `{ role: "holder", holdingPct, needPct: 0.1, canSign }` read on chain; rate limited, 502 if the balance can't be read |
 | `GET /api/profiles.json` | `{ profiles: Profile[] }`, every profile with its signature, for anyone to verify |
 | `GET /api/health` | `{ connected, lastEventAt, lagSec, eventsPerMin, tradesPerMin, coinsTracked, startedAt, dropped: { failed, spoofed, nonSolQuote, truncated } }` |
 
 ## Profile
 ```json
-{ "mint": "…", "signer": "…", "role": "creator" | "updateAuthority" | "mintAuthority", "issued": 1796623055,
+{ "mint": "…", "signer": "…", "role": "creator" | "updateAuthority" | "mintAuthority" | "holder", "issued": 1796623055,
+  "holdingPct": 0.1,  // holders only: % of supply the signer held when opendex took it
   "fields": { "description": "", "website": "", "x": "", "telegram": "", "discord": "" },
   "bannerSha256": "hex" | null, "message": "the exact signed text", "signature": "base64" }
 ```

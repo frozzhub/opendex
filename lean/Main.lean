@@ -20,6 +20,12 @@ def run (line : String) : String :=
     let sg := if signer == "-" then "" else signer
     let al := if auths == "-" then [] else auths.splitOn ","
     if canEdit sg al then "1" else "0"
+  | ["mayedit", signer, auths, bal, sup] =>
+    let sg := if signer == "-" then "" else signer
+    let al := if auths == "-" then [] else auths.splitOn ","
+    match bal.toNat?, sup.toNat? with
+    | some b, some s => if mayEdit sg al b s then "1" else "0"
+    | _, _ => "parse-error"
   | ["newer", i, p, n] =>
     match i.toNat?, p.toNat?, n.toNat? with
     | some i, some p, some n => if newer i p n then "1" else "0"
