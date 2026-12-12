@@ -43,7 +43,9 @@ export class Indexer extends DurableObject {
     this.imageQueue = [];
     this.recompute = new Set();
     this.ws = null;
-    this.h = { connected: false, lastEventAt: 0, startedAt: now(), events: 0, minuteEvents: [], dropped: { failed: 0, spoofed: 0, nonSolQuote: 0, truncated: 0, late: 0, sidePool: 0 }, connectedAt: 0 };
+    this.h = { connected: false, lastEventAt: 0, startedAt: now(), events: 0, minuteEvents: [], dropped: { failed: 0, spoofed: 0, nonSolQuote: 0, truncated: 0, late: 0, sidePool: 0 }, connectedAt: 0,
+      bg: { holders: { ok: 0, fail: 0, due: 0, err: null }, links: { ok: 0, fail: 0, noUri: 0, due: 0 } } }; // background reads since start
+    this.holderTried = new Map(); this.linksTried = new Map(); // mint -> unix time of the last background attempt
     this.solUsd = 0;
     this.lastMeta = 0;
     this.lastSweep = 0;
@@ -352,7 +354,8 @@ export class Indexer extends DurableObject {
   /** One read of the metadata JSON gives the image and the creator's X, Telegram and website links. */
   async readMeta(mint, uri) {
     const j = await metaJson(uri);
-    if (!j) { this.sql.exec("UPDATE coins SET links_tries = coalesce(links_tries, 0) + 1 WHERE mint = ?", mint); this.coins.delete(mint); return; }
+    if (!j) { this.h.bg.links.fail++; this.sql.exec("UPDATE coins SET links_tries = coalesce(links_tries, 0) + 1 WHERE mint = ?", mint); this.coins.delete(mint); return; }
+    this.h.bg.links.ok++;
     const l = Object.fromEntries(cleanMeta(j).links.map((x) => [x.kind, linkKey(x.url)]));
     this.sql.exec("UPDATE coins SET image = coalesce(?, image), x = ?, tg = ?, web = ?, links_at = ? WHERE mint = ?",
       typeof j.image === "string" ? j.image : null, l.twitter || null, l.telegram || null, l.website || null, now(), mint);
@@ -361,19 +364,33 @@ export class Indexer extends DurableObject {
 
   /** Coins first seen trading never had their metadata read; read it for the ones on the lists. */
   async backfillLinks(t) {
-    const due = this.watched(t).filter((r) => !r._linksAt && r._linksTries < 3).slice(0, LINKS_PER_TICK);
+    const bg = this.h.bg.links;
+    const all = this.watched(t).filter((r) => !r._linksAt && r._linksTries < 3 && !(this.linksTried.get(r.mint) > t - 120));
+    bg.due = all.length;
+    const due = all.slice(0, LINKS_PER_TICK);
+    if (this.linksTried.size > 5000) this.linksTried.clear();
     await Promise.all(due.map((r) => {
+      this.linksTried.set(r.mint, t);
       const uri = this.ensureCoinRead(r.mint)?.uri;
       if (uri) return this.readMeta(r.mint, uri);
-      this.sql.exec("UPDATE coins SET links_tries = coalesce(links_tries, 0) + 1 WHERE mint = ?", r.mint); // DAS hasn't given a uri yet
-      this.coins.delete(r.mint);
+      bg.noUri++;
+      this.metaQueue.add(r.mint); // the next DAS batch (once a minute) stores its uri; tried again after 2 minutes
     }));
   }
 
   /** Coins on the lists people browse: trending, near graduation, graduated today. Busiest first. */
   watched(t) {
-    return (this.sums?.rows || []).filter((r) => t - r._lastT <= 3600 && (r.listed || (!r.complete && r.curvePct >= 50) || (r.complete && r.completedAt > t - DAY)))
-      .sort((a, b) => b.vol.h1 - a.vol.h1);
+    if (!this.sums || this.sums.at < Date.now() - 60_000) this.buildSums(t); // lists rebuild these on request; with no visitors, this does
+    const live = this.sums.rows.filter((r) => t - r._lastT <= 3600);
+    // each list in its own order, then taken in turns, so the top of Graduating is read as soon as the top of Trending
+    const lists = [
+      live.filter((r) => r.listed).sort((a, b) => b.vol.h1 - a.vol.h1),
+      live.filter((r) => !r.listed && !r.complete && r.curvePct >= 50).sort((a, b) => b.curvePct - a.curvePct),
+      live.filter((r) => !r.listed && r.complete && r.completedAt > t - DAY).sort((a, b) => b.completedAt - a.completedAt),
+    ];
+    const out = [];
+    for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]);
+    return out;
   }
 
   /** Creator history and reused links, for the Audit and Socials filters. */
@@ -651,14 +668,19 @@ export class Indexer extends DurableObject {
   }
   /** Reads the holders of one listed coin, never-read and busiest first, and keeps its top-10 and dev shares. */
   async holderCheck(t) {
-    // skip coins another rule already hides: their holders change nothing
-    const due = this.watched(t).filter((r) => !r.suspect.some((x) => x !== "holders") && !(r._top10At > t - HOLDER_RECHECK))
+    // skip coins another rule already hides (their holders change nothing) and coins tried in the last 10 minutes,
+    // so one coin the RPC keeps failing on can't block the queue
+    const due = this.watched(t).filter((r) => !r.suspect.some((x) => x !== "holders") && !(r._top10At > t - HOLDER_RECHECK) && !(this.holderTried.get(r.mint) > t - 600))
       .sort((a, b) => (a._top10At ? 1 : 0) - (b._top10At ? 1 : 0)); // never read first; stable, so busiest first within each
+    const bg = this.h.bg.holders;
+    bg.due = due.length;
     if (!due.length) return;
     const c = this.ensureCoinRead(due[0].mint);
+    if (this.holderTried.size > 5000) this.holderTried.clear();
+    this.holderTried.set(c.mint, t);
     const h = { at: Date.now(), p: this.fetchHolders(c) };
     this.holderCache.set(c.mint, h);
-    try { await h.p; } catch (e) { this.holderCache.delete(c.mint); throw e; }
+    try { await h.p; bg.ok++; } catch (e) { this.holderCache.delete(c.mint); bg.fail++; bg.err = String(e?.message || e).replace(/api-key=[^&\s]+/g, "api-key=***").slice(0, 120); }
   }
 
   keepHolders(mint, pct, devPct) {
@@ -693,7 +715,7 @@ export class Indexer extends DurableObject {
       eventsPerMin: m.length > 1 ? Math.round(((m[m.length - 1][1] - m[0][1]) * 60) / Math.max(1, m[m.length - 1][0] - m[0][0])) : 0,
       tradesPerMin: m.length > 1 ? Math.round(((m[m.length - 1][2] - m[0][2]) * 60) / Math.max(1, m[m.length - 1][0] - m[0][0])) : 0,
       coinsTracked: this.live.size, startedAt: this.h.startedAt, openMinutes: this.minutes.size(), pendingPools: this.pending.size,
-      metaQueue: this.metaQueue.size, makersWindow: this.makers.window(t), makerEntries: this.makers.size, tradersWindow: this.wallets.window(t), walletEntries: this.wallets.size, solUsd: this.solUsd, dropped: this.h.dropped, error: this.h.error || null,
+      metaQueue: this.metaQueue.size, makersWindow: this.makers.window(t), makerEntries: this.makers.size, tradersWindow: this.wallets.window(t), walletEntries: this.wallets.size, solUsd: this.solUsd, dropped: this.h.dropped, background: this.h.bg, error: this.h.error || null,
     };
   }
 

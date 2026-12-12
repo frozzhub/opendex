@@ -94,3 +94,34 @@ test("list filters: launchpad, keywords, signed change, socials, original links,
   assert.equal(a.devCoins, 1);
   assert.equal(a.revoked, true);
 });
+
+test("background holder reads: a coin the RPC fails on is skipped for 10 minutes, so it can't block the queue", async () => {
+  const { ix } = await makeIndexer();
+  const [A, B] = [addr(61), addr(62)];
+  for (const m of [A, B]) ix.ensureCoin(m, "pump");
+  const row = (mint) => ({ mint, suspect: [], _top10At: 0 });
+  ix.watched = () => [row(A), row(B)];
+  const seen = [];
+  ix.fetchHolders = async (c) => { seen.push(c.mint); throw new Error("429 api-key=secret"); };
+  const t = Math.floor(Date.now() / 1000);
+  await ix.holderCheck(t);
+  await ix.holderCheck(t + 15);
+  await ix.holderCheck(t + 30);
+  assert.deepEqual(seen, [A, B], "A, then B, then nothing until A's 10 minutes pass");
+  assert.equal(ix.h.bg.holders.fail, 2);
+  assert.ok(!ix.h.bg.holders.err.includes("secret"));
+  await ix.holderCheck(t + 601);
+  assert.deepEqual(seen, [A, B, A]);
+});
+
+test("watched: trending, graduating and graduated coins taken in turns, each list in its own order", async () => {
+  const { ix } = await makeIndexer();
+  const t = Math.floor(Date.now() / 1000);
+  const r = (mint, o) => ({ mint, _lastT: t, listed: false, complete: false, curvePct: 0, vol: { h1: 0 }, ...o });
+  ix.sums = { at: Date.now(), rows: [
+    r("T1", { listed: true, vol: { h1: 5 } }), r("T2", { listed: true, vol: { h1: 9 } }), r("T3", { listed: true, vol: { h1: 1 } }),
+    r("G1", { curvePct: 60 }), r("G2", { curvePct: 95 }), r("low", { curvePct: 20 }),
+    r("D1", { complete: true, completedAt: t - 100 }), r("old", { complete: true, completedAt: t - 90000 }), r("quiet", { listed: true, _lastT: t - 4000 }),
+  ] };
+  assert.deepEqual(ix.watched(t).map((x) => x.mint), ["T2", "G2", "D1", "T1", "G1", "T3"]);
+});
