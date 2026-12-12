@@ -17,7 +17,14 @@ at the end).
 ## Layout
 
 - **Shell.** Sidebar 208 px (56 px collapsed, remembered in localStorage) at 1024 px and wider; below that a menu button
-  opens it as a drawer. Top bar 52 px: search (`/` focuses it, arrows and Enter pick a result) and "List your coin".
+  opens it as a drawer. One link per place: Screener (lit on every screener tab, since the tabs live on the screener),
+  Pulse, Multichart; then Watchlist with its count and the starred coins under it, live (avatar, symbol, 1h change, first 8,
+  then "All n"; nothing when none are starred). Rules, API and GitHub are one quiet text row in the footer above the
+  indexer's status. "List your coin" is only in the top bar. Top bar 52 px: search (`/` focuses it, arrows and Enter pick a result) and "List your coin".
+- **Filters panel** (2026-12-12, from Padre's and GMGN's): keyword search and exclude on top, then Metrics / Audit / Socials
+  tabs with a neutral count badge each, min–max rows with the unit inside the field, window-based rows tagged with the window
+  (1H), "Show likely fakes" and Reset / Apply in the footer. Each list keeps its own filters (localStorage); a link with filters wins.
+  On phones it is a bottom sheet.
 - **Screener** (`/`, `/new`, `/graduating`, `/graduated`, `/gainers`, `/watchlist`): trending strip (36 px, scrolls
   sideways by hand, never moves by itself), one-line intro, controls (tabs, rank by, window, Filters), table.
 - **Coin** (`/t/:mint`). Header: coin image (curve ring while on the curve), symbol and name, a meta line (venue, age,

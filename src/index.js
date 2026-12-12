@@ -1,6 +1,8 @@
 // opendex Worker: /api/* goes to the one Indexer Durable Object; everything else is static from public/.
 export { Indexer } from "./indexer.js";
-import { uriJson } from "./chain.js";
+import { metaJson, cleanMeta } from "./chain.js";
+import { parseFilters } from "../public/js/filterspec.js";
+export { cleanMeta };
 
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const MAX_BODY = 1_500_000; // 1 MB banner as base64 plus fields
@@ -99,52 +101,14 @@ async function api(req, env, url) {
       return r ? json(r, 200, 10) : err(404, "No profile yet.");
     }
     case "image": return image(mint, await ix.imageUrl(mint));
-    case "meta": return json(await coinMeta(await ix.metaUri(mint)), 200, 3600);
+    case "meta": { const uri = await ix.metaUri(mint); return json(cleanMeta(uri ? await metaJson(uri) : null), 200, 3600); }
     case "profiles.json": return json(await ix.profiles(), 200, 30);
   }
   return err(404, "Not found.");
 }
 
 // Filter params are numbers only. A value that isn't a finite number is ignored (not a 400); numbers are clamped to 0..1e15.
-const NUM_FILTERS = ["minLiq", "maxLiq", "minMcap", "maxMcap", "minVol", "minTxns", "minAge", "maxAge"];
-export function filters(q) {
-  const f = {};
-  for (const k of NUM_FILTERS) {
-    const raw = q.get(k);
-    const n = raw === null || raw.trim() === "" ? NaN : Number(raw);
-    if (Number.isFinite(n)) f[k] = Math.min(1e15, Math.max(0, n));
-  }
-  if (q.get("profile") === "1") f.profile = true;
-  if (q.get("suspect") === "1") f.suspect = true; // show coins the fake-coin filter hides
-  if (q.get("venue") === "curve" || q.get("venue") === "amm") f.venue = q.get("venue");
-  return f;
-}
-
-// The creator's own description and links from the token's metadata JSON. Unsigned: anyone who made the coin wrote it.
-async function coinMeta(uri) {
-  if (!uri) return cleanMeta(null);
-  const cid = uri.match(/\/ipfs\/([A-Za-z0-9]{46,64})/)?.[1];
-  // ipfs.io now answers 429 and pump's Pinata gateway serves only what pump pinned; Filebase served the rest (checked 2026-12-08)
-  for (const u of cid ? [`https://ipfs.filebase.io/ipfs/${cid}`, `https://pump.mypinata.cloud/ipfs/${cid}`, uri] : [uri]) {
-    const j = await uriJson(u);
-    if (j) return cleanMeta(j);
-  }
-  return cleanMeta(null);
-}
-const LINK_HOSTS = { twitter: /^(www\.)?(x|twitter)\.com$/, telegram: /^(www\.)?(t\.me|telegram\.me)$/, website: /./ };
-export function cleanMeta(j) {
-  const description = typeof j?.description === "string" ? j.description.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 600) : "";
-  const links = [];
-  for (const [kind, re] of Object.entries(LINK_HOSTS)) {
-    let raw = j?.[kind] ?? j?.extensions?.[kind];
-    if (typeof raw !== "string" || raw.length > 300) continue;
-    raw = raw.trim();
-    if (kind === "telegram" && /^t\.me\//i.test(raw)) raw = "https://" + raw;
-    if (kind === "twitter" && /^@?\w{1,15}$/.test(raw)) raw = "https://x.com/" + raw.replace("@", "");
-    try { const u = new URL(raw); if (u.protocol === "https:" && re.test(u.hostname) && !u.username && !u.password) links.push({ kind, url: u.href }); } catch {}
-  }
-  return { description, links };
-}
+export const filters = parseFilters; // every list filter: public/js/filterspec.js
 
 const IMG_MAX = 512 * 1024;
 // The coin's own metadata image, fetched once and cached at the edge for a day. Only raster formats pass (checked by

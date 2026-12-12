@@ -142,9 +142,9 @@ test("each /api/coins filter; filters apply after the cached tab order", async (
   assert.deepEqual(L({ minVol: 350 }), [Y, P]);
   assert.deepEqual(L({ minTxns: 2 }), []);
   assert.deepEqual(L({ minTxns: 1 }), all);
-  assert.deepEqual(L({ minAge: 3 }), [Y, P]);
-  assert.deepEqual(L({ maxAge: 10 }), [P, X], "Z has no createdAt and fails an age filter");
-  assert.deepEqual(L({ minAge: 3, maxAge: 10 }), [P]);
+  assert.deepEqual(L({ minAge: 180 }), [Y, P]);
+  assert.deepEqual(L({ maxAge: 600 }), [P, X], "Z has no createdAt and fails an age filter");
+  assert.deepEqual(L({ minAge: 180, maxAge: 600 }), [P]);
   assert.deepEqual(L({ profile: true }), [Y]);
   assert.deepEqual(L({ venue: "amm" }), [P]);
   assert.deepEqual(L({ venue: "curve" }), [Y, Z, X]);

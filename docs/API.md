@@ -74,7 +74,7 @@ Empty strings clear a field.
 
 ### `GET /api/coins` gets
 - `tab` also accepts `graduating` (on-curve coins with a trade in the last hour, by `curvePct` desc) and `graduated` (completed coins, newest completion first; `completedAt` is added to the summary for these).
-- Filters, all optional, all numbers, applied after the tab's own filter and order: `minLiq`, `maxLiq`, `minMcap`, `maxMcap` (USD), `minVol`, `minTxns` (over `window`), `minAge`, `maxAge` (hours since `createdAt`; coins with unknown `createdAt` fail an age filter), `profile=1` (signed profile only), `venue=curve|amm`.
+- Filters: see "Filters (2026-12-12)" below. They apply after the tab's own filter and order.
 - `mints=a,b,c` (max 50, comma-separated): returns exactly those coins in the given order, skipping unknown ones; `tab` and filters are ignored. Used by watchlists and multicharts.
 
 ### `GET /api/coin/:mint` gets `stats`
@@ -110,6 +110,26 @@ Graduated pump.fun coins are priced only from the PumpSwap pool pump.fun migrate
 
 ### Likely fakes (2026-12-08)
 Rules and thresholds: `src/rules.js` (`suspectSelf`, `tickerOwners`), explained at `/rules#fakes`. They are a display rule, separate from the Lean-proved rank.
-- Every Summary gets `suspect: string[]`, empty for a clean coin, else any of `"seeded"` (off the curve, `liqUsd > mcapUsd`), `"dust"` (`liqUsd < 2000` and `vol.h1 > 20000`, or off the curve with `liqUsd` under 100 or null), `"wash"` (at least 300 trades in `h1` and more than 50 per `makers.h1`; skipped when `makers.h1` is null), `"copy"` (a coin with more `liqUsd` and no other reason holds this ticker, case-insensitive, leading `$` ignored). A `"copy"` coin also gets `copyOf: <mint of that coin>`.
+- Every Summary gets `suspect: string[]`, empty for a clean coin, else any of `"seeded"` (off the curve, `liqUsd > mcapUsd`), `"dust"` (`liqUsd < 2000` and `vol.h1 > 20000`, or off the curve with `liqUsd` under 100 or null), `"wash"` (at least 100 trades in `h1` and more than 20 per `makers.h1`; skipped when `makers.h1` is null), `"holders"` (`top10Pct` over 40), `"churn"` (half or more of the coin's SOL volume in the 6-hour wallet window is from wallets with 6+ trades whose bought and sold SOL are within 3%; judged from 100 SOL), `"copy"` (a coin with more `liqUsd` and no other reason holds this ticker, case-insensitive, leading `$` ignored). A `"copy"` coin also gets `copyOf: <mint of that coin>`.
+- Every Summary also gets `top10Pct`: the share of supply held by the 10 biggest holders, curve and pool left out, or null until read. The indexer reads one coin's holders every 20 s, coins on Trending first, and rereads each after 30 minutes; `/api/holders/:mint` also updates it. (Added 2026-12-12, with `holders` and `churn`.)
 - `GET /api/coins` (tab mode) leaves out coins with any reason unless `suspect=1`, and returns `hidden`: how many coins in the tab were left out, counted before the other filters (0 when `suspect=1`). `mints=` mode never hides.
 - `/api/search` returns them after the clean ones. `/api/coin/:mint` always answers, with one `warn` flag per reason (`id` = the reason; the `copy` flag carries `copyOf`).
+
+### Filters (2026-12-12)
+One list, `public/js/filterspec.js`, is read by the API and the screener panel. All optional. Values that don't parse are ignored; numbers clamp to 0..1e15 (signed ones to -1e15..1e15).
+- Ranges, `min<Key>` / `max<Key>`. "(w)" = over `window`. A coin with no value for a range fails it.
+  `Liq`, `Mcap`, `Vol` (w), `Net` (w, signed: buy USD minus sell USD), `Txns` (w), `Buys` (w), `Sells` (w), `Makers` (w), `Change` (w, signed, %),
+  `Curve` (%), `Age` (minutes since `createdAt`; was hours before 2026-12-12), `Grad` (minutes since `completedAt`),
+  `Top10` (`top10Pct`), `Dev` (`devPct`), `Snipers` (`sniperPct`), `Bot` (`botPct`), `DevCoins`, `DevGrads`.
+- Flags, `=1`: `revoked`, `social` (any of the three links), `x`, `tg`, `web`, `original` (has a link and none is used by another coin), `profile`, `suspect` (show likely fakes).
+- Choices: `launch=pump|other` (launched on pump.fun or not), `venue=curve|amm`.
+- Keywords: `q` and `ex`, comma-separated, up to 10 words of 32 characters, matched case-insensitively inside name or symbol. `q` needs any word, `ex` drops a coin with any word.
+
+New Summary fields:
+- `devPct`: % of supply the creator holds: from the last holder read (0 when not in the top 20), else from the creator's trades when the indexer has seen every trade since launch, else null.
+- `sniperPct`: % of supply still held, by their trades, by non-creator wallets whose first trade came within 15 s of launch. Only when every trade since launch was seen, else null.
+- `botPct`: % of the coin's 6-hour SOL volume from wallets with 6+ trades whose bought and sold SOL are within 3%. null under 100 SOL.
+- `devCoins`, `devGrads`: coins the launching wallet made, and how many graduated, among coins opendex has seen (rebuilt every 5 minutes). null when the creator is unknown.
+- `revoked`: no mint or freeze authority. pump.fun coins are true from launch; others once their mint is read; null before.
+- `links`: `{ x, telegram, website }` from the coin's metadata, one spelling per link (https, lower case, no query or trailing slash), or null before the metadata is read. `originalLinks`: true when no other coin uses any of them.
+- The indexer reads holders of one listed coin every 15 s (trending, curve over 50%, or graduated in the last day, never-read and busiest first), each again after an hour. Metadata links come from the same read that fetches the image of a new coin, and are read for listed coins first seen trading.

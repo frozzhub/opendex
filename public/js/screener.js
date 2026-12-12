@@ -2,6 +2,7 @@
 // 5 seconds in place. The pointer over the table pauses it, the way GMGN does, so a row never moves under a click.
 import { api, $, $$, el, avatar, price, usd, count, pct, age, when, every, icon, serverNow, symbolOf, nameOf, venue, sparkline, starBtn, watch,
   WINS, WIN_LABEL, dropdown } from "./common.js";
+import { GROUPS, RANGES, FLAGS, CHOICES, WORDS, parseFilters, filterQuery, countFilters } from "./filterspec.js";
 
 const TABS = [["trending", "/", "flame", "Trending"], ["new", "/new", "sprout", "New"], ["graduating", "/graduating", "gauge", "Graduating"],
   ["graduated", "/graduated", "cap", "Graduated"], ["gainers", "/gainers", "trend", "Gainers"], ["watchlist", "/watchlist", "star", "Watchlist"]];
@@ -19,24 +20,27 @@ const COLS = [["rank", "#"], ["tok", "Token"], ["price", "Price"], ["age", "Age"
   ["m5", "5M"], ["h1", "1H"], ["h6", "6H"], ["h24", "24H"], ["liq", "Liquidity"], ["mcap", "Mcap"], ["spark", "Last 24H"],
   ["av", ""], ["meta", ""]]; // the last two only show on phones, where a row becomes two lines
 // why a row is marked as a likely fake (same rules as /rules#fakes)
-const SUS = { seeded: "Pool seeded with most of the supply", dust: "Heavy volume on tiny liquidity", wash: "Most trades come from a few wallets", copy: "A coin with more liquidity has this ticker" };
+const SUS = { seeded: "Pool seeded with most of the supply", dust: "Heavy volume on tiny liquidity", wash: "Most trades come from a few wallets", copy: "A coin with more liquidity has this ticker",
+  holders: "Top 10 holders own over 40% of the supply", churn: "Most volume is wallets buying and selling the same amount" };
 const TIPS = { txns: "Buys and sells in the window", vol: "USD traded in the window", makers: "Wallets that traded in the window. Counted only for windows the indexer has watched in full; otherwise –.",
   liq: "SOL in the curve or pool, both sides, in USD", age: "Time since the coin was created", spark: "Hourly price over the last 24 hours" };
-const NUM_F = ["minLiq", "maxLiq", "minMcap", "maxMcap", "minVol", "minTxns", "minAge", "maxAge"];
 const PAGE = 50;
 const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 let stripCache = null; // the strip draws at once when the screener mounts again
 
 export function mount(root, { tab, signal }) {
   const q = new URLSearchParams(location.search);
+  const isWatch = tab === "watchlist";
   let win = WINS.includes(q.get("w")) ? q.get("w") : "h1";
   let rank = tab === "trending" && q.get("rank") === "volume" ? "volume" : "trending";
   let sort = COLS.some(([k]) => k === q.get("sort") && VAL[k]) ? q.get("sort") : null;
   let dir = q.get("dir") === "asc" ? "asc" : "desc";
-  const f = readFilters(q);
+  // Each list keeps its own filters (Graduating and Gainers want different ones). A link with filters wins over the saved ones.
+  const SAVE = "opendex.filters." + tab;
+  const f = parseFilters(q);
+  if (!countFilters(f).all && !isWatch) { try { Object.assign(f, parseFilters(new URLSearchParams(localStorage.getItem(SAVE) || ""))); } catch {} }
   let pages = 1, total = 0, hiddenN = 0, first = true, gen = 0, paused = false, pending = false, last = [];
   const rows = new Map(), ranks = new Map();
-  const isWatch = tab === "watchlist";
 
   document.title = `${TITLE[tab]} · opendex`;
 
@@ -85,11 +89,7 @@ export function mount(root, { tab, signal }) {
   function shared() {
     const u = new URLSearchParams();
     if (win !== "h1") u.set("w", win);
-    for (const k of NUM_F) if (f[k] != null) u.set(k, String(f[k]));
-    if (f.profile) u.set("profile", "1");
-    if (f.suspect) u.set("suspect", "1");
-    if (f.venue) u.set("venue", f.venue);
-    return u;
+    return filterQuery(f, u);
   }
   function sync() {
     const u = shared();
@@ -97,8 +97,9 @@ export function mount(root, { tab, signal }) {
     if (sort) { u.set("sort", sort); u.set("dir", dir); }
     const s = u.toString();
     history.replaceState(null, "", location.pathname + (s ? "?" + s : ""));
-    const tq = shared().toString();
-    tabsEl.replaceChildren(...TABS.map(([k, href, ico, label]) => el("a", { href: href + (tq && k !== "watchlist" ? "?" + tq : ""), "aria-current": k === tab ? "page" : null, html: icon(ico, 15) },
+    if (!isWatch) try { localStorage.setItem(SAVE, filterQuery(f).toString()); } catch {}
+    const tq = win !== "h1" ? "?w=" + win : ""; // the window carries across lists; filters stay with their own list
+    tabsEl.replaceChildren(...TABS.map(([k, href, ico, label]) => el("a", { href: href + (k !== "watchlist" ? tq : ""), "aria-current": k === tab ? "page" : null, html: icon(ico, 15) },
       label, k === "watchlist" && watch.list().length ? el("span", { class: "n", text: String(watch.list().length) }) : null)));
     $$("button", winSeg).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.w === win)));
     table.dataset.w = win;
@@ -127,55 +128,89 @@ export function mount(root, { tab, signal }) {
   }
 
   // ---------- filters ----------
-  function activeFilters() { return NUM_F.filter((k) => f[k] != null).length + (f.profile ? 1 : 0) + (f.venue ? 1 : 0) + (f.suspect ? 1 : 0); }
+  function activeFilters() { return countFilters(f).all; }
   function clearFilters() { for (const k of Object.keys(f)) delete f[k]; }
   function filterPanel() {
-    const inp = (k, ph, aff, suf) => el("label", { class: "affix" + (suf ? " suf" : "") }, el("span", { class: "sr", text: ph }),
-      el("input", { class: "input", name: k, inputmode: "decimal", autocomplete: "off", placeholder: ph }), aff ? el("i", { text: aff }) : null);
-    const row = (label, a, b) => el("div", { class: "f-row" + (b ? "" : " one") }, el("span", { text: label }), a, b ? el("span", { class: "to", text: "–" }) : null, b);
-    const venueSeg = el("div", { class: "seg", role: "group", "aria-label": "Venue" },
-      [["", "All"], ["curve", "Curve"], ["amm", "PumpSwap"]].map(([v, t]) => el("button", { type: "button", "data-v": v, "aria-pressed": "false", text: t,
-        onclick: (e) => $$("button", venueSeg).forEach((x) => x.setAttribute("aria-pressed", String(x === e.currentTarget))) })));
-    const prof = el("input", { type: "checkbox", name: "profile" });
-    const sus = el("input", { type: "checkbox", name: "suspect" });
+    let group = GROUPS[0][0];
+    const winTags = [];
+    const field = (name, ph, unit, signed) => el("label", { class: unit ? "affix" + (unit !== "$" ? " suf" : "") : "plain" }, el("span", { class: "sr", text: ph }),
+      el("input", { class: "input", name, inputmode: signed ? "text" : "decimal", autocomplete: "off", placeholder: ph }), unit ? el("i", { text: unit === "min ago" ? "min" : unit }) : null);
+    const label = (text, tip, w) => {
+      const t = w ? el("i", { class: "f-win" }) : null;
+      if (t) winTags.push(t);
+      return el("span", { class: "f-l", title: tip || null }, text, t);
+    };
+    const segs = {};
+    const tabBtns = {}, bodies = {};
+    const tabs = el("div", { class: "seg f-tabs", role: "tablist", "aria-label": "Filter groups" }, GROUPS.map(([g, name]) => (tabBtns[g] = el("button", {
+      type: "button", role: "tab", id: "ft-" + g, "aria-controls": "fg-" + g, "aria-selected": String(g === group), onclick: () => show(g) }, name, el("span", { class: "n" })))));
+    for (const [g] of GROUPS) {
+      const rows = [];
+      for (const c of CHOICES.filter((x) => x.g === g)) {
+        segs[c.k] = el("div", { class: "seg", role: "group", "aria-label": c.label }, c.options.map(([v, t]) => el("button", { type: "button", "data-v": v, "aria-pressed": "false", text: t,
+          onclick: (e) => { $$("button", segs[c.k]).forEach((x) => x.setAttribute("aria-pressed", String(x === e.currentTarget))); counts(); } })));
+        rows.push(el("div", { class: "f-row one" }, label(c.label), segs[c.k]));
+      }
+      for (const r of RANGES.filter((x) => x.g === g))
+        rows.push(el("div", { class: "f-row" }, label(r.label, r.tip, r.w), field("min" + r.k, "Min", r.unit, r.signed), el("span", { class: "to", text: "–" }), field("max" + r.k, "Max", r.unit, r.signed)));
+      const flags = FLAGS.filter((x) => x.g === g);
+      if (flags.length) rows.push(el("div", { class: "f-flags" }, flags.map((x) => el("label", { class: "chk", title: x.tip || null }, el("input", { type: "checkbox", name: x.k }), x.label))));
+      bodies[g] = el("div", { class: "f-body", role: "tabpanel", id: "fg-" + g, "aria-labelledby": "ft-" + g, hidden: g !== group }, rows);
+    }
     const err = el("p", { class: "hint bad", role: "alert" });
     const panel = el("form", { class: "pop filters", role: "dialog", "aria-label": "Filters", hidden: true, novalidate: true },
-      el("h2", { text: "Filters" }),
-      row("Liquidity", inp("minLiq", "Min", "$"), inp("maxLiq", "Max", "$")),
-      row("Market cap", inp("minMcap", "Min", "$"), inp("maxMcap", "Max", "$")),
-      row("Volume", inp("minVol", "Min, in the window", "$")),
-      row("Txns", inp("minTxns", "Min, in the window")),
-      row("Age", inp("minAge", "Min hours", "h", true), inp("maxAge", "Max hours", "h", true)),
-      row("Venue", venueSeg),
-      row("Profile", el("label", { class: "chk" }, prof, "Signed profile only")),
-      row("Fakes", el("label", { class: "chk" }, sus, "Show likely fakes")),
-      err,
+      el("div", { class: "f-head" }, el("h2", { text: "Filters" }), el("span", { class: "f-for", text: TITLE[tab] })),
+      el("div", { class: "f-words" }, WORDS.map((w) => el("label", {}, el("span", { class: "f-l", text: w.label }),
+        el("input", { class: "input", name: w.k, autocomplete: "off", spellcheck: "false", placeholder: w.k === "q" ? "cat, dog" : "rug, test" })))),
+      tabs, Object.values(bodies), err,
       el("div", { class: "f-foot" },
-        el("button", { class: "btn ghost sm", type: "button", text: "Reset", onclick: () => { clearFilters(); fill(); } }),
-        el("button", { class: "btn sm", type: "submit", text: "Apply" })));
-    function fill() {
-      for (const k of NUM_F) { const n = $(`[name=${k}]`, panel); n.value = f[k] == null ? "" : short(f[k]); n.removeAttribute("aria-invalid"); }
-      prof.checked = !!f.profile;
-      sus.checked = !!f.suspect;
-      $$("button", venueSeg).forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === (f.venue || ""))));
-      err.textContent = "";
+        el("label", { class: "chk", title: "Coins the fake-coin rules hide. See Rules." }, el("input", { type: "checkbox", name: "suspect" }), "Show likely fakes"),
+        el("div", { class: "f-btns" },
+          el("button", { class: "btn ghost sm", type: "button", text: "Reset", onclick: () => { clearFilters(); fill(); } }),
+          el("button", { class: "btn sm", type: "submit", text: "Apply" }))));
+    function show(g) {
+      group = g;
+      for (const [k] of GROUPS) { tabBtns[k].setAttribute("aria-selected", String(k === g)); bodies[k].hidden = k !== g; }
     }
+    /** The form as URL params, through the same parser the API uses. bad = first unreadable input. */
+    function read() {
+      const u = new URLSearchParams();
+      let bad = null;
+      for (const w of WORDS) u.set(w.k, $(`[name=${w.k}]`, panel).value);
+      for (const r of RANGES) for (const side of ["min", "max"]) {
+        const n = $(`[name=${side}${r.k}]`, panel), v = parseIn(r, n.value);
+        n.setAttribute("aria-invalid", String(Number.isNaN(v)));
+        if (Number.isNaN(v)) bad ||= n; else if (v != null) u.set(side + r.k, String(v));
+      }
+      for (const c of CHOICES) { const v = $("[aria-pressed=true]", segs[c.k])?.dataset.v; if (v) u.set(c.k, v); }
+      for (const x of FLAGS) if ($(`[name=${x.k}]`, panel).checked) u.set(x.k, "1");
+      return { next: parseFilters(u), bad };
+    }
+    function counts() {
+      const n = countFilters(read().next);
+      for (const [g] of GROUPS) $(".n", tabBtns[g]).textContent = n[g] ? String(n[g]) : "";
+    }
+    function fill() {
+      for (const w of WORDS) $(`[name=${w.k}]`, panel).value = (f[w.k] || []).join(", ");
+      for (const r of RANGES) for (const side of ["min", "max"]) { const n = $(`[name=${side}${r.k}]`, panel); n.value = f[side + r.k] == null ? "" : fmtIn(r, f[side + r.k]); n.removeAttribute("aria-invalid"); }
+      for (const c of CHOICES) $$("button", segs[c.k]).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === (f[c.k] || ""))));
+      for (const x of FLAGS) $(`[name=${x.k}]`, panel).checked = !!f[x.k];
+      for (const t of winTags) t.textContent = WIN_LABEL[win];
+      err.textContent = "";
+      counts();
+    }
+    panel.addEventListener("input", counts);
     panel.addEventListener("submit", (e) => {
       e.preventDefault();
-      let bad = null;
-      const next = {};
-      for (const k of NUM_F) {
-        const n = $(`[name=${k}]`, panel), v = parseNum(n.value);
-        n.setAttribute("aria-invalid", String(Number.isNaN(v)));
-        if (Number.isNaN(v)) bad ||= n; else if (v != null) next[k] = v;
+      const { next, bad } = read();
+      if (bad) {
+        err.textContent = "Use plain numbers. 10k, 2.5m and 1b work, and 30m, 2h and 1d for times.";
+        show(GROUPS.find(([g]) => bodies[g].contains(bad))?.[0] || group);
+        bad.focus();
+        return;
       }
-      if (bad) { err.textContent = "Use plain numbers. 10k, 2.5m and 1b work too."; bad.focus(); return; }
       clearFilters();
       Object.assign(f, next);
-      if (prof.checked) f.profile = true;
-      if (sus.checked) f.suspect = true;
-      const v = $("[aria-pressed=true]", venueSeg)?.dataset.v;
-      if (v) f.venue = v;
       close(true);
       reset();
     });
@@ -431,24 +466,27 @@ const VAL = {
 };
 
 
-/** "10k", "2.5m", "$1,000" → numbers; "" → null; anything else → NaN. */
-function parseNum(s) {
-  s = String(s).trim().replace(/[$,\s_]/g, "").replace(/h$/i, "");
+/** "10k", "2.5m", "$1,000", "-5%" → numbers; "" → null; anything else → NaN. */
+function parseNum(s, signed) {
+  s = String(s).trim().replace(/[$,%\s_]/g, "");
   if (!s) return null;
-  const m = s.match(/^(\d*\.?\d+)([kmb])?$/i);
+  const m = s.match(signed ? /^(-?\d*\.?\d+)([kmb])?$/i : /^(\d*\.?\d+)([kmb])?$/i);
   if (!m) return NaN;
   return +m[1] * ({ k: 1e3, m: 1e6, b: 1e9 }[m[2]?.toLowerCase()] || 1);
 }
+const isTime = (r) => r.unit === "min" || r.unit === "min ago";
+/** A filter input for range r: times take 30, 30m, 2h or 1d and become minutes. */
+function parseIn(r, s) {
+  if (!isTime(r)) return parseNum(s, r.signed);
+  s = String(s).trim().toLowerCase().replace(/\s+/g, "");
+  if (!s) return null;
+  const m = s.match(/^(\d*\.?\d+)(m|min|h|d)?$/);
+  return m ? +m[1] * ({ h: 60, d: 1440 }[m[2]] || 1) : NaN;
+}
+function fmtIn(r, n) {
+  if (isTime(r)) return n && n % 1440 === 0 ? n / 1440 + "d" : n && n % 60 === 0 ? n / 60 + "h" : String(n);
+  return n < 0 ? "-" + short(-n) : short(n);
+}
 const short = (n) => (n >= 1e9 && n % 1e7 === 0 ? n / 1e9 + "B" : n >= 1e6 && n % 1e4 === 0 ? n / 1e6 + "M" : n >= 1e3 && n % 10 === 0 ? n / 1e3 + "K" : String(n));
 
-function readFilters(q) {
-  const f = {};
-  for (const k of NUM_F) {
-    const raw = q.get(k), n = raw === null || raw.trim() === "" ? NaN : Number(raw);
-    if (Number.isFinite(n) && n >= 0) f[k] = n;
-  }
-  if (q.get("profile") === "1") f.profile = true;
-  if (q.get("suspect") === "1") f.suspect = true;
-  if (q.get("venue") === "curve" || q.get("venue") === "amm") f.venue = q.get("venue");
-  return f;
-}
+

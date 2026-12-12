@@ -116,3 +116,39 @@ export async function uriJson(uri) {
     return null;
   }
 }
+
+/** A coin's metadata JSON through the IPFS gateways that answer, or null. Never throws. */
+export async function metaJson(uri) {
+  if (!uri) return null;
+  const cid = uri.match(/\/ipfs\/([A-Za-z0-9]{46,64})/)?.[1];
+  // ipfs.io now answers 429 and pump's Pinata gateway serves only what pump pinned; Filebase served the rest (checked 2026-12-08)
+  for (const u of cid ? [`https://ipfs.filebase.io/ipfs/${cid}`, `https://pump.mypinata.cloud/ipfs/${cid}`, uri] : [uri]) {
+    const j = await uriJson(u);
+    if (j) return j;
+  }
+  return null;
+}
+const LINK_HOSTS = { twitter: /^(www\.)?(x|twitter)\.com$/, telegram: /^(www\.)?(t\.me|telegram\.me)$/, website: /./ };
+export function cleanMeta(j) {
+  const description = typeof j?.description === "string" ? j.description.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 600) : "";
+  const links = [];
+  for (const [kind, re] of Object.entries(LINK_HOSTS)) {
+    let raw = j?.[kind] ?? j?.extensions?.[kind];
+    if (typeof raw !== "string" || raw.length > 300) continue;
+    raw = raw.trim();
+    if (kind === "telegram" && /^t\.me\//i.test(raw)) raw = "https://" + raw;
+    if (kind === "twitter" && /^@?\w{1,15}$/.test(raw)) raw = "https://x.com/" + raw.replace("@", "");
+    try { const u = new URL(raw); if (u.protocol === "https:" && re.test(u.hostname) && !u.username && !u.password) links.push({ kind, url: u.href }); } catch {}
+  }
+  return { description, links };
+}
+
+
+/** One spelling per link, so two coins pointing at the same X account, chat or site compare equal. */
+export function linkKey(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^twitter\.com$/, "x.com").replace(/^telegram\.me$/, "t.me");
+    return "https://" + host + u.pathname.replace(/\/+$/, "").toLowerCase();
+  } catch { return null; }
+}

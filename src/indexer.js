@@ -4,10 +4,11 @@ import { DurableObject } from "cloudflare:workers";
 import { PUMP, PUMPSWAP, WSOL, parseNotification } from "./decode.js";
 import { Minutes, priceSol, windows, rollup, hourlyCloses } from "./agg.js";
 import { WalletStats, Makers } from "./wallets.js";
-import { rpc, rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, uriImage } from "./chain.js";
+import { rpc, rpcUrl, assetsBatch, poolAccounts, solUsd as fetchSolUsd, metaJson, cleanMeta, linkKey } from "./chain.js";
 import { verifyProfile } from "./profile.js";
+import { RANGES, FLAGS } from "../public/js/filterspec.js";
 import { bondingCurve, canonicalPool } from "./pda.js";
-import { listed, trendScore, compareRank, suspectSelf, tickerOwners, tickerKey } from "./rules.js";
+import { listed, trendScore, compareRank, suspectSelf, tickerOwners, tickerKey, churnShare, earlyHold } from "./rules.js";
 
 const DAY = 86400;
 const TICK_MS = 5000;
@@ -18,6 +19,10 @@ const META_EVERY = 60; // seconds between DAS batches (credits: one call a minut
 const KEEP_CANDLES = 3 * DAY; // shortcut: 1m candles kept 3 days, no longer history; add an hourly table when charts need more
 const CURVE_TOK = 793_100_000e6; // pump.fun real token reserves of a fresh curve (raw units)
 const HOLDERS_TTL = 60_000;
+const HOLDER_CHECK_EVERY = 15; // seconds between background holder reads (each is 2 RPC calls: ~350k credits a month)
+const HOLDER_RECHECK = 3600; // a coin's holders are read again after this many seconds
+const STATS_EVERY = 300; // seconds between rebuilds of creator history and reused-link sets (SQL only)
+const LINKS_PER_TICK = 4; // listed coins whose metadata links are read per tick (IPFS gateways, no RPC)
 const HOLDERS_BUDGET = 12; // fresh holder fetches per minute for the whole DO (each is 2-3 RPC calls)
 const TRADERS_TTL = 5000;
 const WINDOWS = { m5: 300, h1: 3600, h6: 21600, h24: DAY };
@@ -76,7 +81,8 @@ export class Indexer extends DurableObject {
       CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
     `);
     // v1.1 columns on tables made by v1. Old candle rows keep bv NULL (buy/sell split unknown).
-    for (const [table, col, type] of [["candles", "bv", "REAL"], ["coins", "completed_at", "INTEGER"], ["coins", "r_tok", "REAL"], ["coins", "init_rtok", "REAL"]]) {
+    for (const [table, col, type] of [["candles", "bv", "REAL"], ["coins", "completed_at", "INTEGER"], ["coins", "r_tok", "REAL"], ["coins", "init_rtok", "REAL"], ["coins", "top10", "REAL"], ["coins", "top10_at", "INTEGER"], ["coins", "dev_pct", "REAL"],
+      ["coins", "x", "TEXT"], ["coins", "tg", "TEXT"], ["coins", "web", "TEXT"], ["coins", "links_at", "INTEGER"], ["coins", "links_tries", "INTEGER"]]) {
       if (!this.sql.exec(`PRAGMA table_info(${table})`).toArray().some((x) => x.name === col)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
     }
   }
@@ -247,6 +253,9 @@ export class Indexer extends DurableObject {
     await this.step(t, "images", () => this.fetchImages());
     if (t - this.lastMeta >= META_EVERY) { this.lastMeta = t; await this.step(t, "meta", () => this.fetchMeta()); await this.step(t, "solUsd", () => this.refreshSolUsd()); }
     await this.step(t, "recompute", () => this.recomputeSome(t, 1500));
+    if (t - (this.lastStats || 0) >= STATS_EVERY) { this.lastStats = t; await this.step(t, "stats", () => this.refreshStats()); }
+    await this.step(t, "links", () => this.backfillLinks(t));
+    if (t - (this.lastHolderCheck || 0) >= HOLDER_CHECK_EVERY) { this.lastHolderCheck = t; await this.step(t, "holderCheck", () => this.holderCheck(t)); }
     if (t - this.lastSlide >= 120) { this.lastSlide = t; for (const m of this.live.keys()) this.recompute.add(m); this.wallets.prune(t); this.makers.prune(t); this.tradersCache.clear(); } // windows slide with no new trades
     if (t - this.lastSweep >= 600) { this.lastSweep = t; await this.step(t, "sweep", () => this.sweep(t)); }
     this.h.minuteEvents.push([t, this.h.events, this.h.trades || 0]);
@@ -337,10 +346,42 @@ export class Indexer extends DurableObject {
 
   async fetchImages() {
     const batch = this.imageQueue.splice(0, 8);
-    await Promise.all(batch.map(async ([mint, uri]) => {
-      const img = await uriImage(uri);
-      if (img) { this.sql.exec("UPDATE coins SET image = ? WHERE mint = ?", img, mint); this.coins.delete(mint); }
+    await Promise.all(batch.map(([mint, uri]) => this.readMeta(mint, uri)));
+  }
+
+  /** One read of the metadata JSON gives the image and the creator's X, Telegram and website links. */
+  async readMeta(mint, uri) {
+    const j = await metaJson(uri);
+    if (!j) { this.sql.exec("UPDATE coins SET links_tries = coalesce(links_tries, 0) + 1 WHERE mint = ?", mint); this.coins.delete(mint); return; }
+    const l = Object.fromEntries(cleanMeta(j).links.map((x) => [x.kind, linkKey(x.url)]));
+    this.sql.exec("UPDATE coins SET image = coalesce(?, image), x = ?, tg = ?, web = ?, links_at = ? WHERE mint = ?",
+      typeof j.image === "string" ? j.image : null, l.twitter || null, l.telegram || null, l.website || null, now(), mint);
+    this.coins.delete(mint);
+  }
+
+  /** Coins first seen trading never had their metadata read; read it for the ones on the lists. */
+  async backfillLinks(t) {
+    const due = this.watched(t).filter((r) => !r._linksAt && r._linksTries < 3).slice(0, LINKS_PER_TICK);
+    await Promise.all(due.map((r) => {
+      const uri = this.ensureCoinRead(r.mint)?.uri;
+      if (uri) return this.readMeta(r.mint, uri);
+      this.sql.exec("UPDATE coins SET links_tries = coalesce(links_tries, 0) + 1 WHERE mint = ?", r.mint); // DAS hasn't given a uri yet
+      this.coins.delete(r.mint);
     }));
+  }
+
+  /** Coins on the lists people browse: trending, near graduation, graduated today. Busiest first. */
+  watched(t) {
+    return (this.sums?.rows || []).filter((r) => t - r._lastT <= 3600 && (r.listed || (!r.complete && r.curvePct >= 50) || (r.complete && r.completedAt > t - DAY)))
+      .sort((a, b) => b.vol.h1 - a.vol.h1);
+  }
+
+  /** Creator history and reused links, for the Audit and Socials filters. */
+  refreshStats() {
+    const d = "coalesce(orig_creator, creator)";
+    this.devStats = new Map(this.sql.exec(`SELECT ${d} AS d, count(*) AS n, sum(complete) AS g FROM coins WHERE ${d} IS NOT NULL GROUP BY ${d} HAVING n > 1 OR g > 0`).toArray().map((r) => [r.d, [r.n, r.g]]));
+    this.reused = new Set(this.sql.exec(`SELECT l FROM (SELECT mint, x AS l FROM coins WHERE x IS NOT NULL UNION ALL SELECT mint, tg FROM coins WHERE tg IS NOT NULL
+      UNION ALL SELECT mint, web FROM coins WHERE web IS NOT NULL) GROUP BY l HAVING count(DISTINCT mint) > 1`).toArray().map((r) => r.l));
   }
 
   async fetchMeta() {
@@ -397,13 +438,21 @@ export class Indexer extends DurableObject {
     }
     const rs = { vol1h: Math.round(volSol.h1 * 1e9), buys1h: txns.h1.buys, sells1h: txns.h1.sells, liq: Math.round((l.liqSol || 0) * 1e9) };
     const k = 10 ** (c.decimals ?? 6);
+    const devs = new Set([c.creator, c.orig_creator].filter(Boolean));
+    const entries = this.wallets.entries(mint), churn = churnShare(entries?.values());
+    const early = c.created_at && c.created_at >= this.wallets.since(t) ? earlyHold(entries, devs, c.created_at, c.supply) : null; // only when watched since launch
+    const launcher = c.orig_creator || c.creator, ds = launcher ? this.devStats?.get(launcher) || [1, c.complete ? 1 : 0] : null;
     const curvePct = c.complete ? 100 : c.source === "pump" && l.rTok != null ? Math.min(100, Math.max(0, 100 * (1 - l.rTok / (c.init_rtok || CURVE_TOK)))) : null;
     return {
       mint, name: c.name || null, symbol: c.symbol || null, image: c.image || null, source: c.source, complete: !!c.complete,
       createdAt: c.created_at || null, firstSeen: c.first_seen, priceSol: l.price * k, priceUsd: l.price * k * usd, mcapUsd: c.supply ? l.price * c.supply * usd : l.price * k * 1e9 * usd, liqUsd: (l.liqSol || 0) * 2 * usd,
       change, vol, txns, score: trendScore(rs), listed: listed(rs), profile: this.hasProfile(mint),
-      makers, curvePct, spark: l.spark ? [...l.spark, l.price].map((p) => p * k * usd) : [], completedAt: c.complete ? c.completed_at || null : undefined,
-      _rules: rs, _lastT: l.lastT || 0, _buyVol: buyVol, _sellVol: sellVol, _counts: counts,
+      makers, curvePct, top10Pct: c.top10 ?? null, devPct: c.dev_pct ?? early?.devPct ?? null, sniperPct: early?.sniperPct ?? null,
+      botPct: churn == null ? null : churn * 100, devCoins: ds?.[0] ?? null, devGrads: ds?.[1] ?? null,
+      revoked: c.meta_at ? !c.mint_auth && !c.freeze_auth : c.source === "pump" ? true : null, // pump.fun mints are made without either
+      links: c.links_at ? { x: c.x || null, telegram: c.tg || null, website: c.web || null } : null,
+      originalLinks: c.links_at ? ![c.x, c.tg, c.web].some((l) => l && this.reused?.has(l)) : null, spark: l.spark ? [...l.spark, l.price].map((p) => p * k * usd) : [], completedAt: c.complete ? c.completed_at || null : undefined,
+      _rules: rs, _lastT: l.lastT || 0, _churn: churn, _top10At: c.top10_at || 0, _linksAt: c.links_at || 0, _linksTries: c.links_tries || 0, _buyVol: buyVol, _sellVol: sellVol, _counts: counts,
     };
   }
 
@@ -470,20 +519,19 @@ export class Indexer extends DurableObject {
       this.listCache.set(key, all);
     }
     const f = filters;
-    const has = (x) => x != null;
+    const ranges = RANGES.map((s) => [GET[s.k], f["min" + s.k], f["max" + s.k]]).filter(([, lo, hi]) => lo != null || hi != null);
+    const flags = FLAGS.filter((x) => f[x.k] && FLAG_OK[x.k]).map((x) => FLAG_OK[x.k]);
     const rows = all.rows.filter((r) => {
       if (!f.suspect && r.suspect.length) return false; // fake-coin filter, on unless asked off
-      if ((has(f.minLiq) && !(r.liqUsd >= f.minLiq)) || (has(f.maxLiq) && !(r.liqUsd <= f.maxLiq))) return false;
-      if ((has(f.minMcap) && !(r.mcapUsd >= f.minMcap)) || (has(f.maxMcap) && !(r.mcapUsd <= f.maxMcap))) return false;
-      if (has(f.minVol) && !(r.vol[window] >= f.minVol)) return false;
-      if (has(f.minTxns) && !(r.txns[window].buys + r.txns[window].sells >= f.minTxns)) return false;
-      if (has(f.minAge) || has(f.maxAge)) {
-        if (!r.createdAt) return false;
-        const h = (t - r.createdAt) / 3600;
-        if ((has(f.minAge) && !(h >= f.minAge)) || (has(f.maxAge) && !(h <= f.maxAge))) return false;
-      }
-      if (f.profile && !r.profile) return false;
+      for (const [get, lo, hi] of ranges) { const v = get(r, window, t); if (v == null || !(lo == null || v >= lo) || !(hi == null || v <= hi)) return false; }
+      for (const ok of flags) if (!ok(r)) return false;
       if (f.venue) { const onCurve = r.source === "pump" && !r.complete; if ((f.venue === "curve") !== onCurve) return false; }
+      if (f.launch && (f.launch === "pump") !== (r.source === "pump")) return false;
+      if (f.q || f.ex) {
+        const hay = ((r.name || "") + " " + (r.symbol || "")).toLowerCase();
+        if (f.q && !f.q.some((w) => hay.includes(w))) return false;
+        if (f.ex?.some((w) => hay.includes(w))) return false;
+      }
       return true;
     });
     const hidden = f.suspect ? 0 : all.rows.reduce((n, r) => n + (r.suspect.length > 0), 0); // before the user's own filters
@@ -521,7 +569,9 @@ export class Indexer extends DurableObject {
         dust: s.vol.h1 > 20_000 && s.liqUsd < 2_000 ? `${fmt(s.vol.h1)} traded in the last hour on ${fmt(s.liqUsd)} of liquidity: bots trading with themselves.`
           : `Its pool holds only ${fmt(s.liqUsd || 0)}, so its price and market cap mean nothing.`,
         wash: `${tx.toLocaleString("en-US")} trades in the last hour from only ${s.makers.h1} wallets.`,
-        copy: "Another coin with this ticker has more liquidity. This one may be a copy." }[id];
+        copy: "Another coin with this ticker has more liquidity. This one may be a copy.",
+        holders: `Its 10 biggest holders own ${Math.round(s.top10Pct)}% of the supply, not counting the curve or pool.`,
+        churn: `${Math.round(s._churn * 100)}% of its volume comes from wallets that buy and sell the same amount over and over.` }[id];
       flags.push({ id, level: "warn", text, ...(id === "copy" ? { copyOf: s.copyOf } : {}) });
     }
     const stats = s ? Object.fromEntries(Object.keys(WINDOWS).map((k) => [k, { buys: s.txns[k].buys, sells: s.txns[k].sells, buyVolUsd: s._buyVol[k], sellVolUsd: s._sellVol[k], ...s._counts[k] }])) : null;
@@ -599,11 +649,30 @@ export class Indexer extends DurableObject {
       return { status: 502, error: "We couldn't read the holders from the network just now. Try again in a minute." };
     }
   }
+  /** Reads the holders of one listed coin, never-read and busiest first, and keeps its top-10 and dev shares. */
+  async holderCheck(t) {
+    // skip coins another rule already hides: their holders change nothing
+    const due = this.watched(t).filter((r) => !r.suspect.some((x) => x !== "holders") && !(r._top10At > t - HOLDER_RECHECK))
+      .sort((a, b) => (a._top10At ? 1 : 0) - (b._top10At ? 1 : 0)); // never read first; stable, so busiest first within each
+    if (!due.length) return;
+    const c = this.ensureCoinRead(due[0].mint);
+    const h = { at: Date.now(), p: this.fetchHolders(c) };
+    this.holderCache.set(c.mint, h);
+    try { await h.p; } catch (e) { this.holderCache.delete(c.mint); throw e; }
+  }
+
+  keepHolders(mint, pct, devPct) {
+    this.sql.exec("UPDATE coins SET top10 = ?, top10_at = ?, dev_pct = ? WHERE mint = ?", pct, now(), devPct, mint);
+    this.coins.delete(mint);
+    if (this.sums) for (const r of this.sums.rows) if (r.mint === mint) { r.top10Pct = pct; r.devPct = devPct; r._top10At = now(); r.suspect = suspectSelf(r); this.markCopy(r); }
+    this.listCache.clear();
+  }
+
   async fetchHolders(c) {
-    const [big, sup] = await Promise.all([rpc(this.env, "getTokenLargestAccounts", [c.mint]), rpc(this.env, "getTokenSupply", [c.mint])]);
+    const [big, sup] = await Promise.all([rpc(this.env, "getTokenLargestAccounts", [c.mint]), c.supply ? null : rpc(this.env, "getTokenSupply", [c.mint])]);
     const accts = (big?.value || []).slice(0, 20);
     const accounts = accts.length ? (await rpc(this.env, "getMultipleAccounts", [accts.map((a) => a.address), { encoding: "jsonParsed" }]))?.value || [] : [];
-    const dec = sup?.value?.decimals ?? c.decimals ?? 6, supply = Number(sup?.value?.amount) || 0;
+    const dec = sup?.value?.decimals ?? c.decimals ?? 6, supply = Number(sup?.value?.amount) || c.supply || 0;
     const curve = c.curve || (c.source === "pump" ? await bondingCurve(c.mint) : null); // coins first seen trading have no CreateEvent
     const holders = accts.map((a, i) => {
       const owner = accounts[i]?.data?.parsed?.info?.owner ?? null;
@@ -611,6 +680,8 @@ export class Indexer extends DurableObject {
       return { owner, account: a.address, amount, pct: supply ? (Number(a.amount) / supply) * 100 : 0, label: owner && owner === curve ? "curve" : owner && owner === c.pool ? "pool" : null };
     });
     const top10Pct = holders.filter((x) => !x.label).slice(0, 10).reduce((n, x) => n + x.pct, 0);
+    const devPct = holders.filter((x) => x.owner && (x.owner === c.creator || x.owner === c.orig_creator)).reduce((n, x) => n + x.pct, 0); // 0 when not in the top 20
+    if (supply && accts.length) this.keepHolders(c.mint, top10Pct, devPct);
     return { holders, top10Pct, supply: supply / 10 ** dec, at: now() };
   }
 
@@ -675,6 +746,20 @@ export class Indexer extends DurableObject {
     return this.health();
   }
 }
+
+// How each range filter in public/js/filterspec.js reads a coin summary. null = unknown, which never passes.
+export const GET = {
+  Liq: (r) => r.liqUsd, Mcap: (r) => r.mcapUsd, Vol: (r, w) => r.vol[w], Net: (r, w) => r._buyVol[w] - r._sellVol[w],
+  Txns: (r, w) => r.txns[w].buys + r.txns[w].sells, Buys: (r, w) => r.txns[w].buys, Sells: (r, w) => r.txns[w].sells, Makers: (r, w) => r.makers[w],
+  Change: (r, w) => r.change[w], Curve: (r) => r.curvePct, Age: (r, w, t) => (r.createdAt ? (t - r.createdAt) / 60 : null),
+  Grad: (r, w, t) => (r.completedAt ? (t - r.completedAt) / 60 : null), Top10: (r) => r.top10Pct, Dev: (r) => r.devPct, Snipers: (r) => r.sniperPct,
+  Bot: (r) => r.botPct, DevCoins: (r) => r.devCoins, DevGrads: (r) => r.devGrads,
+};
+const FLAG_OK = {
+  revoked: (r) => r.revoked === true, profile: (r) => r.profile,
+  social: (r) => !!(r.links && (r.links.x || r.links.telegram || r.links.website)), x: (r) => !!r.links?.x, tg: (r) => !!r.links?.telegram, web: (r) => !!r.links?.website,
+  original: (r) => r.originalLinks === true && !!(r.links.x || r.links.telegram || r.links.website),
+};
 
 function strip(s) {
   return Object.fromEntries(Object.entries(s).filter(([k, v]) => k[0] !== "_" && v !== undefined));

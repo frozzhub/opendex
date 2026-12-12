@@ -54,8 +54,13 @@ export function newer(issued, prevIssued, now) {
 export const DUST_LIQ_USD = 2_000; // under this much liquidity...
 export const DUST_VOL_USD = 20_000; // ...this much volume in an hour is bots trading with themselves
 export const EMPTY_LIQ_USD = 100; // a pool with less than this can show any price (QRL on 2026-12-08: $3.7B mcap on $0.25)
-export const WASH_TRADES = 300; // with at least this many trades in an hour...
-export const WASH_PER_MAKER = 50; // ...more than this many trades per wallet is one bot farm
+export const WASH_TRADES = 100; // with at least this many trades in an hour...
+export const WASH_PER_MAKER = 20; // ...more than this many trades per wallet is a bot farm (real runners on 2026-12-12: 1.4 to 10.5)
+export const TOP10_MAX = 40; // % of supply the 10 biggest holders may own, not counting the curve or the pool (owner's rule, 2026-12-12)
+export const CHURN_MIN_TRADES = 6; // a wallet with this many trades...
+export const CHURN_NET = 0.03; // ...whose SOL in and SOL out differ by 3% or less is cycling volume, not holding
+export const CHURN_SHARE = 0.5; // flag when such wallets make half the coin's tracked volume (2026-12-12: real runners 0 to 0.14, bot coins 0.5 to 1)...
+export const CHURN_MIN_SOL = 100; // ...of at least this much SOL
 
 /** Reasons a coin looks fake from its own numbers. c = a coin summary. */
 export function suspectSelf(c) {
@@ -66,8 +71,38 @@ export function suspectSelf(c) {
   if ((c.liqUsd < DUST_LIQ_USD && c.vol.h1 > DUST_VOL_USD) || (!onCurve && !(c.liqUsd >= EMPTY_LIQ_USD))) r.push("dust");
   const tx = c.txns.h1.buys + c.txns.h1.sells, mk = c.makers?.h1;
   if (mk != null && tx >= WASH_TRADES && tx > WASH_PER_MAKER * mk) r.push("wash");
+  if (c.top10Pct != null && c.top10Pct > TOP10_MAX) r.push("holders");
+  if (c._churn != null && c._churn >= CHURN_SHARE) r.push("churn");
   return r;
 }
+
+export const SNIPE_SECS = 15; // a wallet whose first trade came this soon after launch is a sniper
+
+/** Share of supply still held by the creator and by snipers, from trades. Only right when every trade since launch was seen.
+ *  entries = Map wallet -> { first, buys, bTok, sTok }, devs = Set of creator wallets, supply in raw units. */
+export function earlyHold(entries, devs, createdAt, supply) {
+  if (!supply) return null;
+  let dev = 0, snipe = 0;
+  for (const [w, e] of entries || []) {
+    const held = Math.max(0, e.bTok - e.sTok);
+    if (devs.has(w)) dev += held;
+    else if (e.buys && e.first <= createdAt + SNIPE_SECS) snipe += held;
+  }
+  return { devPct: (dev / supply) * 100, sniperPct: (snipe / supply) * 100 };
+}
+
+/** Share of a coin's tracked SOL volume made by wallets that buy and sell about the same amount over many trades.
+ *  entries = iterable of { buys, sells, bSol, sSol }. null when there is too little volume to judge. */
+export function churnShare(entries) {
+  let vol = 0, churn = 0;
+  for (const e of entries || []) {
+    const v = e.bSol + e.sSol;
+    vol += v;
+    if (e.buys && e.sells && e.buys + e.sells >= CHURN_MIN_TRADES && Math.abs(e.bSol - e.sSol) <= CHURN_NET * Math.max(e.bSol, e.sSol)) churn += v;
+  }
+  return vol >= CHURN_MIN_SOL ? churn / vol : null;
+}
+
 
 export const tickerKey = (s) => String(s || "").trim().toLowerCase().replace(/^\$/, "");
 

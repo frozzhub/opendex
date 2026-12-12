@@ -1,7 +1,7 @@
-// The fake-coin filter: seeded pools, dust churn, wash trading and ticker copies are hidden from lists unless asked for.
+// The fake-coin filter: seeded pools, dust churn, wash trading, ticker copies, top-10 holders and round-trip volume are hidden from lists unless asked for.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { suspectSelf, tickerOwners } from "../src/rules.js";
+import { suspectSelf, tickerOwners, churnShare } from "../src/rules.js";
 import { makeIndexer, addr } from "./review-helpers.mjs";
 
 const coin = (o = {}) => ({ mint: "M", symbol: "X", source: "pumpswap", complete: true, liqUsd: 40_000, mcapUsd: 100_000,
@@ -15,10 +15,33 @@ test("suspectSelf: seeded pool, dust churn and wash trading, each at its thresho
   assert.deepEqual(suspectSelf(coin({ liqUsd: 1_999, mcapUsd: 5_000, vol: { h1: 20_000 } })), [], "exactly $20k is not over");
   assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 7568, sells: 6711 } }, makers: { h1: 21 } })), ["wash"], "LCAI: 14k trades from 21 wallets");
   assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 7568, sells: 6711 } }, makers: { h1: null } })), [], "unknown makers never flag");
-  assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 150, sells: 100 } }, makers: { h1: 1 } })), [], "under 300 trades never flags");
+  assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 60, sells: 39 } }, makers: { h1: 1 } })), [], "under 100 trades never flags");
+  assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 6000, sells: 5662 } }, makers: { h1: 341 } })), ["wash"], "BEAT copy on 2026-12-12: 34 trades a wallet");
+  assert.deepEqual(suspectSelf(coin({ txns: { h1: { buys: 6000, sells: 5767 } }, makers: { h1: 1121 } })), [], "BROK on 2026-12-12: 10.5 a wallet is a real runner");
   assert.deepEqual(suspectSelf(coin({ liqUsd: 0.25, mcapUsd: 3.7e9, vol: { h1: 0 } })), ["dust"], "QRL on 2026-12-08: an empty pool off the curve");
   assert.deepEqual(suspectSelf(coin({ liqUsd: null, mcapUsd: 1e6, vol: { h1: 0 } })), ["dust"], "unknown liquidity off the curve");
   assert.deepEqual(suspectSelf(coin({ source: "pump", complete: false, liqUsd: 0, mcapUsd: 4_000, vol: { h1: 0 } })), [], "a fresh curve coin has no SOL in it yet and is fine");
+});
+
+test("suspectSelf: top 10 holders over 40% and round-trip volume, each at its threshold", () => {
+  assert.deepEqual(suspectSelf(coin({ top10Pct: 80.1 })), ["holders"], "one wallet held 80.1% of six trending coins on 2026-12-12");
+  assert.deepEqual(suspectSelf(coin({ top10Pct: 40 })), [], "exactly 40% is allowed");
+  assert.deepEqual(suspectSelf(coin({ top10Pct: null })), [], "not read yet never flags");
+  assert.deepEqual(suspectSelf(coin({ _churn: 0.5 })), ["churn"]);
+  assert.deepEqual(suspectSelf(coin({ _churn: 0.49 })), []);
+  assert.deepEqual(suspectSelf(coin({ _churn: null })), []);
+});
+
+test("churnShare: wallets that buy and sell the same SOL over 6+ trades, as a share of volume; null under 100 SOL", () => {
+  const bot = { buys: 40, sells: 40, bSol: 300, sSol: 297 }; // 1% apart
+  const trader = { buys: 3, sells: 3, bSol: 50, sSol: 50 }; // even, but only 6 trades: counts
+  const holder = { buys: 2, sells: 0, bSol: 100, sSol: 0 };
+  const flipper = { buys: 5, sells: 5, bSol: 100, sSol: 120 }; // 17% profit is trading, not churning
+  assert.equal(churnShare([bot, holder]), 597 / 697);
+  assert.equal(churnShare([trader, holder, flipper]), 100 / 420);
+  assert.equal(churnShare([{ buys: 1, sells: 5, bSol: 10, sSol: 10 }]), null, "10 SOL is too little to judge");
+  assert.equal(churnShare([{ buys: 3, sells: 2, bSol: 100, sSol: 100 }]), 0, "5 trades is under the bar");
+  assert.equal(churnShare(undefined), null);
 });
 
 test("tickerOwners: the unflagged coin with the most liquidity owns a ticker, case and $ ignored; flagged coins never own one", () => {
@@ -61,4 +84,13 @@ test("lists hide flagged coins unless suspect=1; the coin page says why and name
   assert.equal(flag.copyOf, real);
   assert.deepEqual(page.coin.suspect, ["copy"]);
   assert.deepEqual(ix.list({ mints: [copy] }).coins[0].suspect, ["copy"], "a watchlist shows the coin, marked");
+
+  // a holder read over 40% hides the coin at once, is kept, and is not read again for 30 minutes
+  ix.keepHolders(plain, 55.4, 0);
+  assert.ok(!ix.list({ tab: "volume", window: "h1", limit: 50 }).coins.some((c) => c.mint === plain), "hidden once its holders are read");
+  ix.coins.clear(); ix.sums = null;
+  const s2 = ix.summary(plain);
+  assert.equal(s2.top10Pct, 55.4, "stored, not only cached");
+  assert.ok(s2._top10At > 0);
+  assert.match(ix.coin(plain).flags.find((f) => f.id === "holders").text, /own 55% of the supply/);
 });
